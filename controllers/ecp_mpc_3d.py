@@ -134,9 +134,12 @@ class MPC3DWeights:
 # ============================================================
 # EgocentricCPMPC3D (ECP + ACI, env-compatible call)
 # ============================================================
+LAST_STATS = {}   # share of horizon-step quantiles that were infinite in the last episode of this process (diagnostic)
+
+
 class EgocentricCPMPC3D:
     """
-    3D version of your 2D EgocentricCPMPC:
+    3D version of the 2D EgocentricCPMPC (controllers/ecp_mpc.py):
       - keeps the SAME mechanism:
           * prediction queue (_prediction_queue)
           * observation queue (_track_queue)
@@ -172,7 +175,15 @@ class EgocentricCPMPC3D:
         miscoverage_level: float = 0.10,
         step_size: float = 0.05,
         weights: Optional[MPC3DWeights] = None,
+        vel_feedback: bool = True,   # False = every plan starts from rest and commands plan step 0
+        inf_bound_speed: float = 0.5,   # bound speed * dt * i that replaces an infinite quantile (1.5 m/s in the benchmark, the bound of ACP-MPC)
     ):
+        self.inf_bound_speed = float(inf_bound_speed)
+        self.err_sum, self.err_n = np.zeros(64), np.zeros(64)
+        self.n_quantiles = 0          # horizon-step quantiles computed / of those infinite and replaced by the bound
+        self.n_inf_quantiles = 0
+        self.vel_feedback = bool(vel_feedback)
+        self._prev_cmd = np.zeros(3, np.float32)   # last commanded velocity, fed back to the sampler as in FCP-MPC and CC-MPC
         self.n_steps = int(n_steps)
         self.dt = float(dt)
         self.n_skip = int(n_skip)
@@ -217,8 +228,7 @@ class EgocentricCPMPC3D:
     def update_predictions(self, prediction_result: Dict[int, np.ndarray]) -> None:
         """
         prediction_result: dict(pid -> (H,3)) at current time t
-        You should call this AFTER ctrl(...) in the loop,
-        consistent with your 2D code.
+        Called after the controller in the simulation loop, as in 2D.
         """
         self._prediction_queue.append(prediction_result)
 
@@ -288,6 +298,9 @@ class EgocentricCPMPC3D:
 
             # ACI update
             self.alpha_t[:max_n_steps - 1] += self._gamma * (self._miscoverage_level - err.mean(axis=0))
+            k = int(max_n_steps - 1)                # diagnostic: realized miscoverage of the egocentric quantile per horizon step
+            self.err_sum[:k] += err.mean(axis=0); self.err_n[:k] += 1
+            LAST_STATS.update(err_sum=self.err_sum.tolist(), err_n=self.err_n.tolist())
 
             # pad to (P,T) for consistent return
             if (max_n_steps - 1) < self.n_steps:
@@ -368,8 +381,10 @@ class EgocentricCPMPC3D:
             quantiles = quantile_higher_per_entry(scores, levels)  # (P,T)
 
             # same spirit as 2D: cap inf quantiles by a growing bound
-            max_scores = (0.5 * self.dt * np.arange(1, self.n_steps + 1, dtype=np.float32))  # (T,)
+            max_scores = (self.inf_bound_speed * self.dt * np.arange(1, self.n_steps + 1, dtype=np.float32))  # (T,)
             max_scores = np.tile(max_scores[None, :], (P, 1))
+            self.n_quantiles += int(quantiles.shape[1]); self.n_inf_quantiles += int(np.isposinf(quantiles[0]).sum())   # level is shared by all candidates
+            LAST_STATS.update(n_quantiles=self.n_quantiles, n_inf=self.n_inf_quantiles)
             quantiles = np.where(np.isposinf(quantiles), max_scores, quantiles).astype(np.float32)
 
             return quantiles
@@ -407,6 +422,7 @@ class EgocentricCPMPC3D:
             vzmin=self.vzmin,
             vzmax=self.vzmax,
             rng=self.rng,
+            current_vel=(self._prev_cmd if self.vel_feedback else None),
         )
 
     # ---------------------------------------------------------
@@ -436,8 +452,7 @@ class EgocentricCPMPC3D:
         quantiles: np.ndarray,      # (P, T)
         boxes_3d: List[Any],
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-        # NOTE: static boxes are ignored here (same as your previous 3D baseline)
-        # If you need, you can add 3D box collision checks later.
+        # static boxes are not used in the 3D benchmark
 
         P, T1, _ = paths.shape
         T = T1 - 1
@@ -503,6 +518,7 @@ class EgocentricCPMPC3D:
         )
 
         if safe_paths is None:
+            self._prev_cmd = np.zeros(3, np.float32)
             return None, {
                 "feasible": False,
                 "quantiles": quantiles,
@@ -521,10 +537,13 @@ class EgocentricCPMPC3D:
         next_pos = best_path[1]  # (3,)
 
         # Holonomic shared-planner velocities (vx, vy, vz) -> env command (vx,vy,vz,yaw_rate)
-        vx, vy, vz = map(float, best_vel_traj[0])
+        # Same convention as FCP-MPC and CC-MPC: the plan starts from 0.8 x the last command and the velocity of plan step 1
+        # is commanded. With plan step 0 the command is the start velocity, i.e. zero when no velocity is fed back.
+        vx, vy, vz = map(float, best_vel_traj[1 if self.vel_feedback else 0])
         vx = float(np.clip(vx, self.vmin, self.vmax))
         vy = float(np.clip(vy, self.vmin, self.vmax))
         vz = float(np.clip(vz, self.vzmin, self.vzmax))
+        self._prev_cmd = np.array([vx, vy, vz], np.float32)
 
         target_vel_env = np.array([vx, vy, vz, 0.0], dtype=np.float32)
 

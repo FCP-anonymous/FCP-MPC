@@ -63,7 +63,6 @@ def render(
     ax.legend()
     fig.savefig(os.path.join(video_dir, '{:03d}.png'.format(ts_key)), bbox_inches ='tight', pad_inches=0)
     plt.close()
-    # print('results visualized at {}'.format(video_dir))
     return
 
 
@@ -92,7 +91,6 @@ def draw_robot(
     dy_img = pos_img_y_next - pos_img_y
 
     orientation_z_img = np.arctan2(dy_img, dx_img)
-    # orientation_z_img = orientation_z_img - np.pi / 2.
 
     # robot figure
     img_rotated = OffsetImage(Image.fromarray(ndimage.rotate(
@@ -155,7 +153,6 @@ def project_circle_to_image(center, radius, H, color, alpha=1., zorder=0):
 
 def visualize_tracking_result(tracking_result, H, ax, color):
     prop_cycle = plt.rcParams['axes.prop_cycle']
-    # colors = itertools.cycle(prop_cycle.by_key()['color'])
     colors = prop_cycle.by_key()['color']
     n_colors = len(colors)
 
@@ -164,14 +161,10 @@ def visualize_tracking_result(tracking_result, H, ax, color):
 
         traj_image_x, traj_image_y = to_image_frame(traj_np, H)
 
-        # color = colors[obj_id % n_colors]
-        # ax.plot(traj_image_x, traj_image_y, color=color, zorder=60)
         radius = 0.2        # in meter
         center = traj_np[-1]
         ax.text(traj_image_x[-1]-8, traj_image_y[-1]+4, '{}'.format(node), fontsize=7, zorder=100)
         ellipse = project_circle_to_image(center, radius, H, color=color, zorder=100)
-        # circ = Circle(center, radius, facecolor='#88729a', edgecolor='tab:gray', zorder=90)
-        # ax.add_patch(circ)
         ax.add_patch(ellipse)
     return
 
@@ -209,12 +202,9 @@ def visualize_cp_result(confidence_intervals, prediction_result, selected_steps,
     min_transparency = 0.8
     transparency_diff = max_transparency - min_transparency
     for obj_id, t in prediction_result.items():
-        # print(obj_id)
-        # if obj_id in ['PEDESTRIAN/37', 'PEDESTRIAN/41']:
         count = 0
         for i in selected_steps:
             center = t[i]
-            # print(center.shape)
             radius = confidence_intervals[i]
             transparency = max_transparency - transparency_diff * count / (n_selected - 1)
             ellipse = project_circle_to_image(center, radius, H, color='black', alpha=transparency, zorder=-1)
@@ -224,7 +214,6 @@ def visualize_cp_result(confidence_intervals, prediction_result, selected_steps,
 
 def visualize_controller_info(info, H, ax, color='none', feasible_set=False, optimal_sol=True):
     if info['feasible']:
-        # paths = info['candidate_paths']
         safe_paths = info['safe_paths']
         final_path = info['final_path']
         '''

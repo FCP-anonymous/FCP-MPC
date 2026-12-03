@@ -75,6 +75,7 @@ def run_one_episode_rerun_simple(
     traj_img_path: str = "traj_3d/cc.png",
     method_name: str = "CC-MPC",
     break_on_collision: bool = False,
+    vel_feedback: bool = True,   # False = every plan starts from rest (FCP-MPC always feeds its command back)
 ):
     safe_rad = ROBOT_RAD + OBSTACLE_RAD
 
@@ -108,7 +109,7 @@ def run_one_episode_rerun_simple(
     if visualize:
         rr.log("world/goal", rr.Points3D(goal.reshape(1, 3), radii=0.10, colors=[0, 0, 0]), static=True)
 
-    # ---- stats (match your example style) ----
+    # ---- stats ----
     n_collisions = 0
     n_infeasible = 0
     total_frames = 0
@@ -132,7 +133,7 @@ def run_one_episode_rerun_simple(
         yaw = float(obs["robot_yaw"])
         robot_traj.append(robot.copy())
 
-        # ---- stop condition (same timing as your example: check before stepping) ----
+        # ---- stop condition (checked before stepping) ----
         if np.linalg.norm(robot - goal) <= goal_finish_dist:
             reached_goal = True
             break
@@ -140,7 +141,7 @@ def run_one_episode_rerun_simple(
         if break_on_collision and robot[2] <= env.zlim[0] + ROBOT_RAD:
             break
 
-        # ---- collision counting (same as your example) ----
+        # ---- collision counting ----
         obs_now = _get_obs_positions_from_history(obs)
         if obs_now.size:
             last_obs_now = obs_now
@@ -160,6 +161,7 @@ def run_one_episode_rerun_simple(
             pred_xyz=pred,
             pred_mask=pred_mask,
             boxes_3d=None,
+            robot_vel=((vx_global, vy_global, vz_global) if vel_feedback else None),   # last command, as in sim_func_3d.py
         )
         t1 = time.perf_counter()
 
@@ -175,7 +177,7 @@ def run_one_episode_rerun_simple(
         if not is_feasible:
             n_infeasible += 1
 
-        # ---- choose action (match your example’s behavior when act is None) ----
+        # ---- choose action (hover when the controller returns no action) ----
         if act is None:
             target_pos = robot.copy()
             vx_global, vy_global, vz_global, yaw_rate = 0.0, 0.0, 0.0, 0.0
@@ -278,32 +280,3 @@ def run_one_episode_rerun_simple(
         "loop_times_ms": list(timing_loop_ms),
         "robot_traj": robot_traj_arr.tolist(),
     }
-
-if __name__ == "__main__":
-    env = QuadWorldEnv3D(
-        dt=0.1,
-        horizon=20,
-        n_obs=280,
-        world_bounds_xyz=((-3, 7), (-3, 7), (0.0, 8.0)),
-        seed=8,
-        pred_model_noise=0.20,
-        obs_process_noise=0.22,
-        gt_future_noise=0.20,
-        mode_switch_p=0.95,
-        mode_min_ttl=1,
-        mode_max_ttl=6,
-        turn_rate_std=3.0,
-        stop_go_p=0.6,
-        gui=False,
-    )
-
-    run_one_episode_rerun_simple(
-        env,
-        time_horizon=12,
-        n_skip=4,
-        max_steps=250,
-        goal_finish_dist=0.3,
-        log_pred=True,    
-        save_rrd=False,    
-        visualize=True,
-    )

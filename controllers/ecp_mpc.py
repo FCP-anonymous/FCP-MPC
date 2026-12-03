@@ -135,9 +135,7 @@ class EgocentricCPMPC:
         # Warning! The method can be invoked only when t >= N
         # Thus, the controller has to wait until at least N observations are collected.
 
-        # update the observation queue & alpha^J_t's
-        # The following line has been moved to the outer loop
-        # self.update_observations(obs=tracking_res)
+        # the observation queue and alpha^J_t are updated by the simulation loop (update_observations)
 
         # span a discrete search space (x^J_{...|t}: J in scr{J})
         paths, vels = self.generate_paths(pos_x, pos_y, orientation_z, n_skip=self.n_skip)
@@ -151,16 +149,17 @@ class EgocentricCPMPC:
         # Find x^J_{...|t}'s within the constraints
         safe_paths, vels = self.filter_unsafe_paths(paths, vels, boxes, predictions, quantiles)
 
-        # update the prediction queue
-        # moved to the outer loop
-        # self.update_predictions(predictions)
-
         if safe_paths is None:
             return None, {
                 'feasible': False,
                 'quantiles': quantiles}
         else:
-            path, vel, cost = self.score_paths(safe_paths, vels, goal)
+            # minimum-time objective (controllers/time_cost.py)
+            if getattr(self, "cost_mode", "tracking") == "time":
+                from controllers.time_cost import score_paths_time
+                path, vel, cost = score_paths_time(safe_paths, vels, goal, self._dt, self.max_linear_x)
+            else:
+                path, vel, cost = self.score_paths(safe_paths, vels, goal)
             self.last_best_vels = vel  # warm-start the next sampling step
 
             info = {
@@ -380,7 +379,6 @@ class EgocentricCPMPC:
 
             # online update of alpha^{J, i}_t's
 
-            # self.alpha_t = np.clip(self.alpha_t, 0., 1.)
             # update data
             self._track_queue.append(obs)
             return err

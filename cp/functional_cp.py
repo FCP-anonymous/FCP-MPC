@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import os
 from typing import Optional, Tuple, List, Dict
 
 import numpy as np
@@ -42,6 +43,7 @@ class CPConfig:
     # (combined band covers at 1-alpha, but conservative). If False, each of the two
     # conformal steps uses the full alpha (tighter; combined worst-case union is 1-2*alpha,
     # with the empirical combined coverage validated to track 1-alpha).
+    # The envelopes of the experiments are fitted by quadrotor/calib_3d.fit_step, which always splits the budget (alpha/2 each).
     split_alpha: bool = False
 
     # Conformalize the projection-residual slack epsilon (= Quantile_{1-alpha} of the sup-norm
@@ -61,7 +63,7 @@ class CPConfig:
 class CPStepParameters:
     """
     Offline parameter set Θ_i for the parametric functional upper envelope U_i(x)
-    (cf. Eq. (24) and the paragraph "Offline parameterization" in the paper).
+    (cf. the paragraph "Offline parameterization" in the paper).
 
     We cache the full offline parameter set
         Θ_i = ( φ_i, ε_i, { μ_{k,i}, Σ_{k,i}, r_{k,i} }_{k=1}^K ),

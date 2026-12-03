@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from collections import defaultdict
 import copy
+import os
 
 import math
 import time
@@ -54,6 +55,8 @@ class CPOnlineAdapter:
         warmup_frames: int = 15,
         coeff_limits: Tuple[float, float] = (1e-4, 10.0),
         n_anchors: int = 256,
+        rule: str = "aci",                      # online rule (cp/online_rules.py)
+        rule_kwargs: Optional[Dict[str, Any]] = None,
     ):
         if cp_params is None or len(cp_params) == 0:
             raise ValueError("CPOnlineAdapter requires non-empty cp_params.")
@@ -68,11 +71,11 @@ class CPOnlineAdapter:
         _, _, self.Xg, self.Yg = build_grid(self.box, self.grid_H, self.grid_W)
         self.vector_size = int(self.grid_H * self.grid_W)
 
-        # --- anchor points for the cheap online projection (paper Eq. 9 & 23) ---
+        # --- anchor points for the cheap online projection ---
         # Projecting the realized residual through the full H*W grid SDF is the
         # online bottleneck. Instead we evaluate the residual at a fixed strided
         # subset of grid anchors and project with the basis restricted to those
-        # anchors, realizing the O(p*M) coefficient update the paper claims.
+        # anchors, which gives an O(p*M) coefficient update.
         # Basis and mean are fixed offline, so the anchor slices are precomputed.
         flat_x = np.asarray(self.Xg, dtype=np.float32).reshape(-1)
         flat_y = np.asarray(self.Yg, dtype=np.float32).reshape(-1)
@@ -95,7 +98,9 @@ class CPOnlineAdapter:
         self.target_violation = float(target_violation)
         self.eta = float(eta)
         self.warmup_frames = max(0, int(warmup_frames))
-        self.scale_limits = (0.2, 5.0)
+        self.scale_limits = (0.2, 5.0)                   # the multiplier is clipped to this range
+        # The realized field of the online update uses only the agents predicted at the issuing frame (matched by id),
+        # as the offline calibration residuals do.
 
         # Scalar ACI knob: a single per-horizon multiplier on the calibrated radii r_{k,i}
         # (a lambda surrogate). Online we adapt this ONE scalar, not a per-coordinate
@@ -121,12 +126,23 @@ class CPOnlineAdapter:
 
         self.pending_preds: Dict[int, Dict[int, List[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
 
+        # online rules other than ACI (cp/online_rules.py)
+        self.rule_name = str(rule).lower()
+        self._rules = None
+        if self.rule_name != "aci":
+            from cp.online_rules import make_rule
+            self._rules = [make_rule(self.rule_name, alpha=self.target_violation, lim=self.scale_limits,
+                                     **(rule_kwargs or {})) for _ in self.base_params]
+        # per-frame log: step_idx -> (multiplier in use, err, required multiplier)
+        self.last_log: Dict[int, Tuple[float, float, float]] = {}
+
     def step(
         self,
         frame_idx: int,
         observations: Optional[Dict[Any, np.ndarray]],
         predictions: Optional[Dict[Any, np.ndarray]],
     ) -> bool:
+        self.last_log = {}
         self._register_predictions(frame_idx, predictions)
         actual_pts = self._extract_actual_points(observations)
         matured = self._pop_predictions(frame_idx)
@@ -137,7 +153,12 @@ class CPOnlineAdapter:
 
         updated = False
         for step_idx, pred_pts in matured.items():
-            field = self._build_residual_field(pred_pts, actual_pts)
+            ids, pts = pred_pts
+            keep = [k for k, key in enumerate(ids) if key in observations and len(observations[key]) > 0]
+            if not keep:
+                continue
+            act = np.asarray([np.asarray(observations[ids[k]], dtype=np.float32)[-1, :2] for k in keep], dtype=np.float32)
+            field = self._build_residual_field(pts[keep], act)
             if field is None:
                 continue
             if frame_idx >= self.warmup_frames:
@@ -161,7 +182,7 @@ class CPOnlineAdapter:
     def _register_predictions(self, frame_idx: int, predictions: Optional[Dict[Any, np.ndarray]]) -> None:
         if not predictions:
             return
-        for traj in predictions.values():
+        for key, traj in predictions.items():
             if traj is None:
                 continue
             arr = np.asarray(traj, dtype=np.float32)
@@ -170,7 +191,9 @@ class CPOnlineAdapter:
             steps = min(arr.shape[0], self.horizon)
             for step_idx in range(steps):
                 target_frame = frame_idx + step_idx + 1
-                self.pending_preds[target_frame][step_idx].append(arr[step_idx, :2].copy())
+                if np.abs(arr[step_idx, :2]).max() >= 1e8:      # masked step (no prediction)
+                    continue
+                self.pending_preds[target_frame][step_idx].append((key, arr[step_idx, :2].copy()))
 
     def _pop_predictions(self, frame_idx: int) -> Dict[int, np.ndarray]:
         frame_store = self.pending_preds.pop(frame_idx, None)
@@ -180,7 +203,7 @@ class CPOnlineAdapter:
         for step_idx, pts in frame_store.items():
             if len(pts) == 0:
                 continue
-            out[step_idx] = np.asarray(pts, dtype=np.float32)
+            out[step_idx] = ([k for k, _ in pts], np.asarray([q for _, q in pts], dtype=np.float32))
         return out
 
     def _extract_actual_points(self, observations: Optional[Dict[Any, np.ndarray]]) -> Optional[np.ndarray]:
@@ -226,12 +249,28 @@ class CPOnlineAdapter:
                     + (self._lin_anchor[idx] + r[:, None] * self._B_anchor[idx]).max(axis=0)
                     + self._eps[idx])                                   # (M,)
         viol = 1.0 if float(np.max(vec - U_anchor)) > 0.0 else 0.0
-        delta = self.eta * (viol - self.target_violation)
-        new = float(np.clip(self.scale[idx] + delta, self.scale_limits[0], self.scale_limits[1]))
+        if self._rules is not None:
+            a_req = self._required_multiplier(idx, vec)
+            self._rules[idx].update(viol, a_req)
+            new = float(np.clip(self._rules[idx].value(), self.scale_limits[0], self.scale_limits[1]))
+            self.last_log[int(step_idx)] = (float(self.scale[idx]), viol, a_req)
+        else:
+            delta = self.eta * (viol - self.target_violation)
+            new = float(np.clip(self.scale[idx] + delta, self.scale_limits[0], self.scale_limits[1]))
+            self.last_log[int(step_idx)] = (float(self.scale[idx]), viol, float("nan"))
         if abs(new - self.scale[idx]) < 1e-9:
             return False
         self.scale[idx] = new
         return True
+
+    def _required_multiplier(self, idx: int, vec: np.ndarray) -> float:
+        """Smallest multiplier c whose envelope covers the realized field at every anchor.
+        U(x; c) = mean + max_k{lin_k + c r_k B_k} + eps is increasing in c, so the value is available in closed form."""
+        s = vec[None, :] - self._mean_anchor[idx][None, :] - self._eps[idx] - self._lin_anchor[idx]   # (K, M)
+        rB = self.base_radii[idx][:, None] * self._B_anchor[idx]                                      # (K, M)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c_k = np.where(s <= 0, 0.0, np.where(rB > 0, s / rB, np.inf))
+        return float(np.max(np.min(c_k, axis=0)))
 
     def _cleanup(self, frame_idx: int) -> None:
         stale = [k for k in list(self.pending_preds.keys()) if k + self.horizon < frame_idx]
@@ -320,6 +359,13 @@ class FunctionalCPMPC:
         adaptive: bool = True,
         safety_mode: str = "hard",
         evade_relax_scale: float = 1.0,
+        online_rule: str = "aci",                  # online rule (cp/online_rules.py)
+        online_gamma: Optional[float] = None,      # its step size; None = rule default
+        online_window: Optional[int] = None,       # window of the "window" / "pid" rules
+        cost_mode: str = "tracking",               # "tracking" | "time" (minimum time)
+        w_rule: str = "fixed",                     # "fixed" (weight w_safety) | "theorem" (budget rule: per-step weight w_t)
+        w_delta: float = 1.0 / math.sqrt(2.0),     # violation budget (m) of the budget rule
+        w_floor: float = 1.0,                      # lower bound of w_t
     ):
         """
         Parameters
@@ -354,6 +400,9 @@ class FunctionalCPMPC:
         self.robot_rad = float(robot_rad)
         self.obstacle_rad = float(obstacle_rad)
         self.safe_rad = self.robot_rad + self.obstacle_rad
+        # FCP_GRID_MARGIN=1 (off in the main tables): evaluate the predicted distance at the nearest grid point of each candidate
+        # and add the discretization resolution delta_d to the clearance, as the MPC constraint of the paper is stated
+        self.grid_margin = os.environ.get("FCP_GRID_MARGIN", "0") == "1"
 
         # Control bounds
         self.min_v, self.max_v = float(min_linear_x), float(max_linear_x)
@@ -375,9 +424,20 @@ class FunctionalCPMPC:
         if self.safety_mode not in ("hard", "soft"):
             raise ValueError(f"safety_mode must be 'hard' or 'soft', got '{safety_mode}'")
 
+        self.w_rule, self.w_delta, self.w_floor = str(w_rule).lower(), float(w_delta), float(w_floor)
+        if self.w_rule not in ("fixed", "theorem"):
+            raise ValueError(f"w_rule must be 'fixed' or 'theorem', got '{w_rule}'")
+        self.cost_mode = str(cost_mode).lower()
+        if self.cost_mode not in ("tracking", "time"):
+            raise ValueError(f"cost_mode must be 'tracking' or 'time', got '{cost_mode}'")
+
         self._frame_idx = 0
         self._cp_adapter: Optional[CPOnlineAdapter] = None
         if self.CP and self.adaptive:
+            online_rule = str(online_rule).lower()
+            rule_kwargs = {}
+            if online_rule != "aci":
+                rule_kwargs = {"gamma": online_gamma, "window": online_window}
             self._cp_adapter = CPOnlineAdapter(
                 self.get_cp_params(),
                 world_center=self.world_center,
@@ -385,8 +445,10 @@ class FunctionalCPMPC:
                 grid_H=self.grid_H,
                 grid_W=self.grid_W,
                 target_violation=0.1,
-                eta=0.05,
+                eta=(0.05 if (online_gamma is None or online_rule != "aci") else float(online_gamma)),
                 warmup_frames=self.n_steps,
+                rule=online_rule,
+                rule_kwargs=rule_kwargs,
             )
 
     # ---------------------------------------------------------------------
@@ -411,6 +473,21 @@ class FunctionalCPMPC:
         j = int(np.rint(u))
         i = int(np.rint(v))
         return (i, j)
+
+    def _delta_d(self) -> float:
+        """Discretization resolution: largest distance from a point of the workspace to its nearest grid point."""
+        return 0.5 * float(np.hypot(self.box / (self.grid_W - 1), self.box / (self.grid_H - 1)))
+
+    def _snap_to_grid(self, pos_world: np.ndarray) -> np.ndarray:
+        """Nearest grid point (world coordinates) of each position; positions outside the grid are returned unchanged."""
+        X = np.asarray(pos_world, dtype=np.float32); rel = X - self.world_center[None, :]
+        u = (rel[:, 0] + self.box / 2.0) / self.box * (self.grid_W - 1)
+        v = (rel[:, 1] + self.box / 2.0) / self.box * (self.grid_H - 1)
+        inside = (u >= 0.0) & (u <= (self.grid_W - 1)) & (v >= 0.0) & (v <= (self.grid_H - 1))
+        out = X.copy()
+        out[inside, 0] = np.rint(u[inside]) / (self.grid_W - 1) * self.box - self.box / 2.0 + self.world_center[0]
+        out[inside, 1] = np.rint(v[inside]) / (self.grid_H - 1) * self.box - self.box / 2.0 + self.world_center[1]
+        return out
 
     def _grid_flat_index(self, ij: Tuple[int, int]) -> int:
         """Flatten (i,j) index into [0, H*W)."""
@@ -546,6 +623,7 @@ class FunctionalCPMPC:
         *,
         obst_pred_traj: Optional[np.ndarray] = None,  # (H, M, 2) or (H,2)
         obst_mask: Optional[np.ndarray] = None,       # (H, M) or (H,)
+        obst_ids: Optional[List[Any]] = None,         # agent ids of the M columns (used by the online update)
     ):
         """
         Compute the control action [v, w] for the current state.
@@ -579,6 +657,8 @@ class FunctionalCPMPC:
         # Normalize dynamic predictions into dict format if obst_pred_traj was provided.
         if obst_pred_traj is not None:
             predictions = self._normalize_predictions(obst_pred_traj, obst_mask)
+            if obst_ids is not None and len(obst_ids) == len(predictions):
+                predictions = {obst_ids[m]: v for m, v in predictions.items()}
 
         if predictions is None:
             predictions = {}
@@ -594,6 +674,12 @@ class FunctionalCPMPC:
                 # Refresh coefficients only; skip the dense grid rebuild so the
                 # online update stays O(p*M) (envelope is evaluated from params).
                 self.set_cp_params(self._cp_adapter.snapshot(), build_grid=False)
+
+        # logging only: applied-step (i = 1) multiplier in use, and the err / required multiplier of the field matured now
+        afcp_stats = None
+        if self._cp_adapter is not None:
+            _c, _e, _a = self._cp_adapter.last_log.get(0, (float("nan"),) * 3)
+            afcp_stats = {"c1": float(self._cp_adapter.scale[self._cp_adapter.idx_map.get(0, 0)]), "err1": _e, "a1": _a}
 
         boxes = boxes or []
 
@@ -622,6 +708,7 @@ class FunctionalCPMPC:
                 "feasible": False,
                 "final_path": None,
                 "cost": None,
+                "afcp_stats": afcp_stats,
                 "timing": {
                     "total_ms": (time.perf_counter() - t0) * 1000.0,
                     "rollout_ms": (t_roll1 - t_roll0) * 1000.0,
@@ -643,6 +730,8 @@ class FunctionalCPMPC:
             "feasible": True,
             "final_path": safe_paths[best_idx],
             "cost": float(best_cost),
+            "soft_stats": getattr(self, "last_score_info", None),
+            "afcp_stats": afcp_stats,
             "timing": {
                 "total_ms": (time.perf_counter() - t0) * 1000.0,
                 "rollout_ms": (t_roll1 - t_roll0) * 1000.0,
@@ -783,7 +872,8 @@ class FunctionalCPMPC:
                 obs_t = pred_arr[t]                        # (M, 2)
 
                 # d_nom for all alive paths: min_m ||x - obs||
-                diff = x_t[:, None, :] - obs_t[None, :, :] # (Palive, M, 2)
+                x_d = self._snap_to_grid(x_t) if (self.grid_margin and self.CP) else x_t
+                diff = x_d[:, None, :] - obs_t[None, :, :] # (Palive, M, 2)
                 d_nom = np.min(np.linalg.norm(diff, axis=-1), axis=1)  # (Palive,)
 
                 d_lower = d_nom
@@ -797,7 +887,7 @@ class FunctionalCPMPC:
                 # (Delta_0 = 0, so the applied/1-step keeps full clearance and the i=1
                 # guarantee is unaffected; relaxation only acts for t>=1, i.e. >=2 steps ahead).
                 delta_evade = self.evade_relax_scale * 0.5 * (self.max_v * self.max_w) * (t * self.dt) ** 2
-                effective_r_safe = max(0.0, self.safe_rad - delta_evade)
+                effective_r_safe = max(0.0, self.safe_rad + (self._delta_d() if (self.grid_margin and self.CP) else 0.0) - delta_evade)
                 hit = d_lower < effective_r_safe
 
                 if np.any(hit):
@@ -937,10 +1027,19 @@ class FunctionalCPMPC:
         P, T1, _ = paths.shape
         T = T1 - 1
 
-        intermediate = self.weights.w_intermediate * np.sum((paths[:, :-1, :] - goal) ** 2, axis=(-2, -1))
-        terminal = self.weights.w_terminal * np.sum((paths[:, -1, :] - goal) ** 2, axis=-1)
-        control = self.weights.w_control * np.sum(vels ** 2, axis=(-2, -1))
-        total_cost = intermediate + terminal + control
+        if self.cost_mode == "time":
+            from controllers.time_cost import min_time_cost
+            total_cost = min_time_cost(paths, goal, self.dt, self.max_v)
+        else:
+            intermediate = self.weights.w_intermediate * np.sum((paths[:, :-1, :] - goal) ** 2, axis=(-2, -1))
+            terminal = self.weights.w_terminal * np.sum((paths[:, -1, :] - goal) ** 2, axis=-1)
+            control = self.weights.w_control * np.sum(vels ** 2, axis=(-2, -1))
+            total_cost = intermediate + terminal + control
+        base_cost = total_cost.copy()          # L(z): stage cost without the safety penalty
+        # Per-candidate soft-penalty diagnostics (logging only; never touches the RNG or the argmin):
+        #   viol1  : applied-step (i=1) conformal violation v = [r_safe - d_lower]_+
+        #   safety_pen : total-horizon violation V(z) = sum_i [.]_+^2
+        self.last_score_info = None
 
         # Soft safety penalty: sum over horizon of max(0, r_safe - d_lower)^2
         if self.safety_mode == "soft" and predictions and len(predictions) > 0:
@@ -954,7 +1053,8 @@ class FunctionalCPMPC:
                 for t in range(T_use):
                     x_t = paths[:, t + 1, :]                     # (P, 2)
                     obs_t = pred_arr[t]                           # (M, 2)
-                    diff = x_t[:, None, :] - obs_t[None, :, :]   # (P, M, 2)
+                    x_d = self._snap_to_grid(x_t) if (self.grid_margin and self.CP) else x_t
+                    diff = x_d[:, None, :] - obs_t[None, :, :]   # (P, M, 2)
                     d_nom = np.min(np.linalg.norm(diff, axis=-1), axis=1)  # (P,)
 
                     if self.CP:
@@ -964,11 +1064,35 @@ class FunctionalCPMPC:
                         d_lower = d_nom
 
                     delta_evade = self.evade_relax_scale * 0.5 * (self.max_v * self.max_w) * (t * self.dt) ** 2
-                    effective_r_safe = max(0.0, self.safe_rad - delta_evade)
+                    effective_r_safe = max(0.0, self.safe_rad + (self._delta_d() if (self.grid_margin and self.CP) else 0.0) - delta_evade)
                     violation = np.maximum(0.0, effective_r_safe - d_lower)
                     safety_pen += violation ** 2
+                    if t == 0:
+                        viol1 = violation.astype(np.float32)      # first-step violation
 
-                total_cost = total_cost + self.weights.w_safety * safety_pen
+                w_used = float(self.weights.w_safety)
+                if self.w_rule == "theorem":
+                    # theorem rule: w_t = (L(z°) - L^unc) / delta^2 keeps the penalty-induced violation below delta
+                    _vmin = int(np.argmin(safety_pen))
+                    w_used = max(self.w_floor, (float(base_cost[_vmin]) - float(np.min(base_cost))) / (self.w_delta ** 2))
+                total_cost = total_cost + w_used * safety_pen
+
+                # soft-violation bound terms of this step (v: first-step violation, V: summed squared violation, L: tracking cost)
+                best_idx = int(np.argmin(total_cost))
+                vmin_idx = int(np.argmin(safety_pen))
+                self.last_score_info = {
+                    "v_applied": float(viol1[best_idx]),
+                    "V_applied": float(safety_pen[best_idx]),
+                    "V_min_pool": float(safety_pen[vmin_idx]),
+                    "v1_min_pool": float(np.min(viol1)),
+                    "L_applied": float(base_cost[best_idx]),
+                    "L_at_Vmin": float(base_cost[vmin_idx]),
+                    "L_min_pool": float(np.min(base_cost)),
+                    "n_pool": int(P),
+                    "frac_pool_v1_zero": float(np.mean(viol1 <= 0.0)),
+                    "w_t": w_used,
+                }
+                return best_idx, float(total_cost[best_idx])
 
         best_idx = int(np.argmin(total_cost))
         best_cost = float(total_cost[best_idx])

@@ -1,0 +1,17 @@
+\begin{tabular}{llccccc}
+\hline
+$N_{\mathrm{obs}}$ & Method & Collision rate $\downarrow$ & Infeasible rate $\downarrow$ & Steps to goal $\downarrow$ & Ctrl.\ time (ms) $\downarrow$ & Goal reached $\uparrow$ \\
+\hline
+50 & ACP-MPC~\cite{dixit2023adaptive} & $\mathbf{0.000}\pm0.000$ & $0.045\pm0.056$ & $82.5\pm35.1$ & 19.6 & 100\% \\
+ & CC-MPC~\cite{lekeufack2024decision} & $0.007\pm0.016$ & N/A & $69.5\pm10.3$ & 18.5 & 100\% \\
+ & ECP-MPC~\cite{shin2025egocentric} & $0.002\pm0.007$ & $0.080\pm0.118$ & $\mathbf{66.9}\pm8.1$ & 462.7 & 100\% \\
+ & FCP-MPC (hard) & $0.001\pm0.003$ & $\mathbf{0.012}\pm0.022$ & $78.1\pm11.4$ & 15.5 & 100\% \\
+ & FCP-MPC (soft) & $\mathbf{0.000}\pm0.000$ & N/A & $75.6\pm11.3$ & \textbf{7.4} & 100\% \\
+\hline
+280 & ACP-MPC~\cite{dixit2023adaptive} & $0.030\pm0.034$ & $0.924\pm0.080$ & timeout & 100.5 & 0\% \\
+ & CC-MPC~\cite{lekeufack2024decision} & $0.020\pm0.033$ & N/A & $98.5\pm25.9$ & 95.4 & \textbf{100\%} \\
+ & ECP-MPC~\cite{shin2025egocentric} & $0.052\pm0.042$ & $0.632\pm0.032$ & $157.2\pm20.5$ & 2718.1 & 94\% \\
+ & FCP-MPC (hard) & $0.028\pm0.032$ & $\mathbf{0.460}\pm0.217$ & $182.2\pm41.1$ & 35.3 & 59\% \\
+ & FCP-MPC (soft) & $\mathbf{0.005}\pm0.013$ & N/A & $\mathbf{79.5}\pm12.5$ & \textbf{32.1} & \textbf{100\%} \\
+\hline
+\end{tabular}

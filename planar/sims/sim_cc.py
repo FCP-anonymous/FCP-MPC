@@ -33,7 +33,10 @@ def run_cc(
         robot_rad,
         obstacle_rad,
         risk_level,
-        step_size
+        step_size,
+        sampler_seed=0,          # RNG seed of the MPC sampler
+        warmup_steps=0,          # forced-idle steps at the start of each window
+        cost_mode="tracking",    # "tracking" | "time" (minimum time)
 ):
 
     prediction_dict, histories_dict, futures_dict = predictions['prediction'], predictions['history'], predictions['future']
@@ -43,7 +46,7 @@ def run_cc(
         assert asset_dir is not None
         print('dataset frames loaded from', asset_dir)
 
-    stat_dir = os.path.join(os.path.dirname(__file__), 'stats', dataset, 'cc')
+    stat_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'results', 'planar', 'plots', dataset, 'cc')
 
     os.makedirs(stat_dir, exist_ok=True)
 
@@ -73,8 +76,10 @@ def run_cc(
             risk_level=risk_level,
             step_size=step_size,
             robot_rad=robot_rad,
-            obstacle_rad=obstacle_rad
+            obstacle_rad=obstacle_rad,
+            seed=int(sampler_seed),
         )
+        controller.cost_mode = cost_mode
 
         if len(prediction_dict.keys()) == 0:
             return
@@ -98,7 +103,7 @@ def run_cc(
                 h_dict = histories_dict[ts_key]
                 f_dict = futures_dict[ts_key]
 
-                if count < 15:
+                if count < warmup_steps:
 
                     velocity = np.array([0., 0.])
                     info = {'feasible': True,
@@ -113,6 +118,7 @@ def run_cc(
 
                     min_goal_dist = np.sum((robot_pos - goal_pos) ** 2, -1) ** .5
                     if min_goal_dist <= 0.6:
+                        # exit_time is overwritten on every in-goal step, so it records the last one (the tables use the first arrival)
                         eval_metrics['exit_time'] = count
                         done = True
 
@@ -140,7 +146,7 @@ def run_cc(
                     velocity = np.array([0., 0.])
 
                 else:
-                    if count >= 15 and not done:
+                    if count >= warmup_steps and not done:
                         cost = info['cost']
                         eval_metrics['costs'].append(cost)
                         loop_times_ms.append((time.perf_counter() - t_loop0) * 1000.0)

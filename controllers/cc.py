@@ -48,10 +48,8 @@ class ConformalController:
 
     def __call__(self, pos_x, pos_y, orientation_z, boxes, predictions, goal):
         paths, vels = self.generate_paths(pos_x, pos_y, orientation_z, n_skip=self.n_skip)
-        # paths, vels = self.generate_paths_wheel_vel(pos_x, pos_y, orientation_z, linear_x, angular_z)
         safe_paths, vels = self.filter_unsafe_paths(paths, vels, boxes)
         if safe_paths is None:
-            # print('MPC infeasible')
             return None, {'feasible': False}
         else:
             path, vel, cost = self.score_paths(safe_paths, vels, predictions, goal)
@@ -78,12 +76,17 @@ class ConformalController:
         min_distances = np.min(distances, axis=0)
         avoidance_cost = -self._lambda * np.sum(min_distances, axis=-1)
         total_cost = intermediate_cost + control_cost + terminal_cost
+        if getattr(self, "cost_mode", "tracking") == "time":
+            # minimum-time objective (controllers/time_cost.py)
+            from controllers.time_cost import min_time_cost
+            total_cost = min_time_cost(paths, goal, self._dt, self.max_linear_x)
         minimum_cost = np.argmin(total_cost + avoidance_cost)
         return paths[minimum_cost], vels[minimum_cost], total_cost[minimum_cost]
 
     def update_conformal_var(self, pos_x, pos_y, tracking_res):
         positions = np.array([xy[-1] for xy in tracking_res.values()])
-        loss = -np.min(np.sum((np.array([pos_x, pos_y]) - positions) ** 2, axis=-1) ** .5)
+        dmin = np.min(np.sum((np.array([pos_x, pos_y]) - positions) ** 2, axis=-1) ** .5)
+        loss = -dmin   # negative clearance (risk level epsilon = -2 m in the main runs)
         self._lambda -= self._eta * (self._epsilon - loss)
         self._lambda = max(0.01, self._lambda)
         return {'loss': loss, 'conformal_var': self._lambda}

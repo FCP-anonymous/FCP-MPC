@@ -214,13 +214,16 @@ class AdaptiveCPMPC:
 
     def __call__(self, pos_x, pos_y, orientation_z, boxes, predictions, confidence_intervals, goal):
         paths, vels = self.generate_paths(pos_x, pos_y, orientation_z, n_skip=self.n_skip)
-        # paths, vels = self.generate_paths_wheel_vel(pos_x, pos_y, orientation_z, linear_x, angular_z)
         safe_paths, vels = self.filter_unsafe_paths(paths, vels, boxes, predictions, confidence_intervals)
         if safe_paths is None:
-            # print('MPC infeasible')
             return None, {'feasible': False}
         else:
-            path, vel, cost = self.score_paths(safe_paths, vels, goal)
+            # minimum-time objective (controllers/time_cost.py)
+            if getattr(self, "cost_mode", "tracking") == "time":
+                from controllers.time_cost import score_paths_time
+                path, vel, cost = score_paths_time(safe_paths, vels, goal, self._dt, self.max_linear_x)
+            else:
+                path, vel, cost = self.score_paths(safe_paths, vels, goal)
             self.last_best_vels = vel  # warm-start the next sampling step
             info = {
                 'cost': cost,
@@ -285,7 +288,6 @@ class AdaptiveCPMPC:
         if np.any(mask_final):
             return paths[mask_final], vels[mask_final]
         else:
-            # print('no safe paths found')
             return None, None
 
     def generate_paths(

@@ -1,0 +1,23 @@
+# Pinned versions (Python 3.10) for the 2D (ETH-UCY) and the 3D (PyBullet quadrotor) experiments.
+#
+#   pip install -r requirements.txt
+#
+# gym-pybullet-drones is installed from its git commit (needs `git` and network access).
+
+# --- numerics, fitting, plotting ---
+numpy==2.2.6
+scipy==1.13.1
+scikit-learn==1.6.1
+joblib==1.5.2
+matplotlib==3.10.8
+
+# --- 3D simulation environment (quadrotor/) ---
+pybullet==3.2.5
+gymnasium==1.2.3
+gym-pybullet-drones @ git+https://github.com/utiasDSL/gym-pybullet-drones.git@a8c238c21c7586ee1735bafb358a4d5637402f14
+
+# --- visualization and logging (imported by the simulators) ---
+opencv-python==4.11.0.86
+rerun-sdk==0.28.2
+scikit-image==0.25.2
+Pillow==12.1.0

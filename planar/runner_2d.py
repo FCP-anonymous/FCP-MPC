@@ -13,22 +13,41 @@ import csv
 seed = 0
 np.random.seed(seed)
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--dataset", help="id of dataset to evaluate on", type=str, required=True)
-parser.add_argument("--controller", help="control method to use", type=str, required=True)
-parser.add_argument("--visualize", help="visualize rollout", action='store_true')
-parser.add_argument("--asset_dir", help="asset dirpath for visualization", type=str)
-parser.add_argument("--seed", help="RNG seed for the MPPI sampler (variance source)", type=int, default=0)
-parser.add_argument("--out-suffix", dest="out_suffix",
-                    help="suffix appended to the metric JSON filename (e.g. __s3) so "
-                         "per-seed runs do not overwrite each other", type=str, default="")
+parser = argparse.ArgumentParser(description="Closed-loop 2D navigation on one ETH-UCY scene (three evaluation windows).")
+parser.add_argument("--dataset", type=str, required=True, help="eth | hotel | univ | zara1 | zara2")
+parser.add_argument("--controller", type=str, required=True,
+                    help="acp-mpc | cc | ecp-mpc | fcp-hard-nonadaptive | fcp-soft-nonadaptive | fcp-hard-adaptive | fcp-soft-adaptive")
+parser.add_argument("--seed", type=int, default=0, help="seed of the trajectory sampler")
+parser.add_argument("--predictor", type=str, default="tpp",
+                    help="'tpp' = Trajectron++ forecasts (predictions/<dataset>.pkl); NAME = predictions/NAME/<dataset>.pkl "
+                         "(agentformer, moflow)")
+parser.add_argument("--out-dir", dest="out_dir", type=str, default="", help="folder of the metric JSON (default: planar/metric)")
+parser.add_argument("--traj-dir", dest="traj_dir", type=str, default="", help="folder of the trajectories (default: planar/traj)")
+parser.add_argument("--out-suffix", dest="out_suffix", type=str, default="", help="appended to the output file names, e.g. __s3")
+parser.add_argument("--gap-policy", dest="gap_policy", choices=["break", "skip"], default="skip",
+                    help="FCP-MPC: frames without forecasts are skipped, as in the baseline simulators ('break' ends the episode)")
+parser.add_argument("--online-rule", dest="online_rule", type=str, default="aci",
+                    help="adaptive FCP variants: update rule of the radius multiplier (aci, sf-ogd, pid, dtaci, window; cp/online_rules.py)")
+parser.add_argument("--online-gamma", dest="online_gamma", type=float, default=None, help="step size of the online rule (aci: 0.05)")
+parser.add_argument("--online-window", dest="online_window", type=int, default=None, help="window of the 'window' / 'pid' rules")
+parser.add_argument("--cost", choices=["tracking", "time"], default="tracking",
+                    help="planning objective: goal tracking, or the time to reach the goal (controllers/time_cost.py)")
+parser.add_argument("--w-rule", dest="w_rule", choices=["fixed", "theorem"], default=None,
+                    help="FCP-MPC (soft): 'theorem' = per-step weight w_t from the incursion budget (default), 'fixed' = constant weight")
+parser.add_argument("--w-delta", dest="w_delta", type=float, default=None, help="incursion budget eta_bar in metres (default 0.707)")
+parser.add_argument("--w-safety", dest="w_safety", type=float, default=None, help="FCP-MPC (soft): constant penalty weight (implies --w-rule fixed)")
+parser.add_argument("--cc-eps", dest="cc_eps", type=float, default=None, help="CC-MPC: risk level (default -2 m)")
+parser.add_argument("--cc-eta", dest="cc_eta", type=float, default=None, help="CC-MPC: step size (default 5000)")
 args = parser.parse_args()
 
 
-def load_prediction_results(dataset):
-    with open(os.path.join(os.path.dirname(__file__), f'predictions/{dataset}.pkl'), 'rb') as f:
-        res = pickle.load(f)
-    return res
+def load_prediction_results(dataset, predictor="tpp"):
+    sub = () if predictor == "tpp" else (predictor,)
+    path = os.path.join(os.path.dirname(__file__), "predictions", *sub, f"{dataset}.pkl")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(path)
+    with open(path, "rb") as f:
+        return pickle.load(f)
 
 
 def to_json_safe(x):
@@ -71,75 +90,23 @@ if __name__ == "__main__":
     max_angular_z = 0.7
     min_angular_z = -0.7
 
-    if args.visualize:
-        if not args.asset_dir or (not os.path.isdir(args.asset_dir)):
-            raise OSError(
-                "A valid asset directory path must be provided for visualization. "
-                "If you do not have one, please run video_parser.py first."
-            )
-        from PIL import Image
-        asset_dir = args.asset_dir
-        print('The dataset frames will be loaded from', asset_dir)
-        robot_img = Image.open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets/robot.png"))
-    else:
-        asset_dir = None
-        robot_img = None
+    asset_dir, robot_img = None, None      # rendering on the video frames is not part of this release
 
-    # controller-specific arguments
+    # Controllers. All start at step 0 of an evaluation window.
+    fcp = {'target_miscoverage_level': 0.1, 'step_size': 10.0}
+    hard = {'safety_mode': 'hard', 'evade_relax_scale': 0.5}                                   # horizon relaxation weight beta = 0.5
+    soft = {'safety_mode': 'soft', 'w_safety': 100.0, 'w_rule': 'theorem', 'w_delta': 0.707}   # per-step weight, budget eta_bar = delta
     controller_configs = {
-        'acp-mpc': {'target_miscoverage_level': 0.1, 'step_size': 0.05},
-        'ecp-mpc': {'target_miscoverage_level': 0.1, 'step_size': 0.02},
-        'cc': {'risk_level': -2., 'step_size': 5000},
-        # Legacy alias (hard + adaptive)
-        'fcp-mpc': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': True, 'safety_mode': 'hard'},
-        # Four explicit variants for the ablation study
-        # Default hard relaxation reduced 1.0 -> 0.5: the original a_lat=vmax*wmax overestimates
-        # a unicycle's evasion, doubling collisions for no completion gain (univ 0.416 -> 0.204
-        # at the same goal-reach). 0.5 is the swept sweet spot. See metric_oracle/DE_DECISION.md.
-        'fcp-hard-adaptive':    {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': True,  'safety_mode': 'hard', 'evade_relax_scale': 0.5},
-        'fcp-hard-nonadaptive': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'hard', 'evade_relax_scale': 0.5},
-        'fcp-soft-adaptive':    {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': True,  'safety_mode': 'soft', 'w_safety': 100.0},
-        'fcp-soft-nonadaptive': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 100.0},
-        # delta_evade ablation: FCP-hard-nonadaptive with the far-horizon clearance relaxation
-        # scaled down (de100 = original, de00 = strict full r_safe at every step).
-        'fcp-hard-de100': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'hard', 'evade_relax_scale': 1.0},
-        'fcp-hard-de50':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'hard', 'evade_relax_scale': 0.5},
-        'fcp-hard-de25':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'hard', 'evade_relax_scale': 0.25},
-        'fcp-hard-de00':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'hard', 'evade_relax_scale': 0.0},
-        # soft variant with the relaxation ON (current) vs OFF — to test "route dense to soft".
-        'fcp-soft-de100': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 100.0, 'evade_relax_scale': 1.0},
-        'fcp-soft-de00':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 100.0, 'evade_relax_scale': 0.0},
-        # DECISIVE TEST: soft, delta_evade OFF, sweep the penalty weight w. Does raising w
-        # recover the near-field safety delta_evade provided (matching soft-de1.0's collision)
-        # while keeping ~100% completion?  If yes -> w absorbs delta_evade (clean thesis).
-        'fcp-soft-de00-w25':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 25.0,   'evade_relax_scale': 0.0},
-        'fcp-soft-de00-w50':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 50.0,   'evade_relax_scale': 0.0},
-        'fcp-soft-de00-w200': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 200.0,  'evade_relax_scale': 0.0},
-        'fcp-soft-de00-w400': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 400.0,  'evade_relax_scale': 0.0},
-        'fcp-soft-de00-w800': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 800.0,  'evade_relax_scale': 0.0},
-        # delta ON, w sweep (the other half of the soft frontier).
-        'fcp-soft-de100-w25':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 25.0,  'evade_relax_scale': 1.0},
-        'fcp-soft-de100-w50':  {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 50.0,  'evade_relax_scale': 1.0},
-        'fcp-soft-de100-w200': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 200.0, 'evade_relax_scale': 1.0},
-        'fcp-soft-de100-w400': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 400.0, 'evade_relax_scale': 1.0},
-        'fcp-soft-de100-w800': {'target_miscoverage_level': 0.1, 'step_size': 10.0, 'adaptive': False, 'safety_mode': 'soft', 'w_safety': 800.0, 'evade_relax_scale': 1.0},
+        'acp-mpc': {'target_miscoverage_level': 0.1, 'step_size': 0.05, 'warmup_steps': 0},
+        'ecp-mpc': {'target_miscoverage_level': 0.1, 'step_size': 0.02, 'warmup_steps': 0},
+        'cc': {'risk_level': -2., 'step_size': 5000, 'warmup_steps': 0},
+        'fcp-hard-nonadaptive': {**fcp, **hard, 'adaptive': False},
+        'fcp-hard-adaptive': {**fcp, **hard, 'adaptive': True},
+        'fcp-soft-nonadaptive': {**fcp, **soft, 'adaptive': False},
+        'fcp-soft-adaptive': {**fcp, **soft, 'adaptive': True},
     }
-
-    eval_functions = {
-        'cc': run_cc,
-        'acp-mpc': run_acp_mpc,
-        'ecp-mpc': run_ecp_mpc,
-        'fcp-mpc':              run_fcp_mpc,
-        'fcp-hard-adaptive':    run_fcp_mpc,
-        'fcp-hard-nonadaptive': run_fcp_mpc,
-        'fcp-soft-adaptive':    run_fcp_mpc,
-        'fcp-soft-nonadaptive': run_fcp_mpc,
-    }
-    # Every fcp-* controller routes to run_fcp_mpc; register any defined above that
-    # isn't already mapped (covers the delta_evade / w_safety sweep variants).
-    for _k in controller_configs:
-        if _k.startswith('fcp') and _k not in eval_functions:
-            eval_functions[_k] = run_fcp_mpc
+    eval_functions = {k: (run_fcp_mpc if k.startswith('fcp') else {'acp-mpc': run_acp_mpc, 'ecp-mpc': run_ecp_mpc, 'cc': run_cc}[k])
+                      for k in controller_configs}
 
     eval_task_configs = {
         'zara1': {'init_robot_pose': np.array([12., 5., np.pi]), 'goal_pos': np.array([3., 6.])},
@@ -152,8 +119,7 @@ if __name__ == "__main__":
     scenarios = {
         'zara1': [100, 200, 300],
         'zara2': [100, 200, 300],
-        # eth's old [100,200,300] landed in short/empty data windows; use scene
-        # starts with long consecutive prediction runs instead.
+        # eth: window starts with long consecutive runs of forecasts
         'eth': [732, 339, 653],
         'hotel': [1001, 1245, 1582],
         # univ has a single fixed recording (frames 1..540); we draw 3 episodes by
@@ -188,16 +154,37 @@ if __name__ == "__main__":
 
     task_kwargs = eval_task_configs[args.dataset]
     eval_func = eval_functions[args.controller]
-    ctrl_kwargs = controller_configs.get(args.controller, {})
+    ctrl_kwargs = dict(controller_configs.get(args.controller, {}))
+    if args.controller.startswith('fcp'):
+        ctrl_kwargs['gap_policy'] = args.gap_policy
+        if args.online_rule != "aci" or args.online_gamma is not None or args.online_window is not None:
+            ctrl_kwargs.update(online_rule=args.online_rule, online_gamma=args.online_gamma, online_window=args.online_window)
+        if args.w_safety is not None:
+            ctrl_kwargs.update(w_safety=float(args.w_safety), w_rule="fixed")
+        if args.w_rule is not None:
+            ctrl_kwargs['w_rule'] = args.w_rule
+        if args.w_delta is not None:
+            ctrl_kwargs['w_delta'] = float(args.w_delta)
+    if args.cost != "tracking":
+        ctrl_kwargs['cost_mode'] = args.cost
+    if args.controller == 'cc':
+        if args.cc_eps is not None:
+            ctrl_kwargs['risk_level'] = float(args.cc_eps)
+        if args.cc_eta is not None:
+            ctrl_kwargs['step_size'] = float(args.cc_eta)
 
-    predictions = load_prediction_results(args.dataset)
+    predictions = load_prediction_results(args.dataset, args.predictor)
+
+    # The sims use the `dataset` string only to name the envelope cache and the baselines' plot folders;
+    # tagging it keeps the envelopes of another predictor apart from the Trajectron++ ones.
+    dataset_tag = args.dataset if args.predictor == "tpp" else f"{args.dataset}-{args.predictor}"
 
     # Reseed right before the rollout so --seed actually varies the MPPI sampler
     # (the per-seed variance source aggregated into mean +/- std).
     np.random.seed(args.seed)
 
     metric_dict, trajectories = eval_func(
-        dataset=args.dataset,
+        dataset=dataset_tag,
         scenarios=scenarios[args.dataset],
         max_linear_x=max_linear_x,
         min_linear_x=min_linear_x,
@@ -206,27 +193,28 @@ if __name__ == "__main__":
         predictions=predictions,
         dt=dt,
         init_frame=init_frames[args.dataset],
-        visualize=args.visualize,
+        visualize=False,
         asset_dir=asset_dir,
         robot_img=robot_img,
         max_n_steps=max_n_steps[args.dataset],
         robot_rad=robot_rad,
         obstacle_rad=obstacle_rad,
+        sampler_seed=int(args.seed),
         **task_kwargs,
         **ctrl_kwargs
     )
 
-    os.makedirs(os.path.join(os.path.dirname(__file__), 'traj'), exist_ok=True)
-    np.save(os.path.join(os.path.dirname(__file__), f'traj/{args.dataset}_{args.controller}.npy'), trajectories)
+    traj_dir = args.traj_dir or os.path.join(os.path.dirname(__file__), 'traj')
+    os.makedirs(traj_dir, exist_ok=True)
+    np.save(os.path.join(traj_dir, f'{args.dataset}_{args.controller}{args.out_suffix}.npy'), trajectories)
 
     # ---- static trajectory image (asset-free, generated on every run) ----
-    # Output dir is overridable via FCP_FIG_DIR so a run can write its figures
-    # straight into the paper folder (e.g. FCP_FIG_DIR=T_RO2026/figures/2d).
+    # Output dir is overridable via FCP_FIG_DIR.
     try:
         from viz_traj import save_traj_image_2d
-        fig_dir = os.environ.get('FCP_FIG_DIR', os.path.join(os.path.dirname(__file__), 'traj'))
+        fig_dir = os.environ.get('FCP_FIG_DIR', traj_dir)
         os.makedirs(fig_dir, exist_ok=True)
-        img_path = os.path.join(fig_dir, f'{args.dataset}_{args.controller}.png')
+        img_path = os.path.join(fig_dir, f'{args.dataset}_{args.controller}{args.out_suffix}.png')
         save_traj_image_2d(
             trajectories=trajectories,
             goal=task_kwargs.get('goal_pos'),
@@ -242,6 +230,17 @@ if __name__ == "__main__":
     dict_to_save = {
         "dataset": args.dataset,
         "controller": args.controller,
+        "predictor": args.predictor,
+        "seed": int(args.seed),
+        "online_rule": args.online_rule,
+        "online_gamma": args.online_gamma,
+        "online_window": args.online_window,
+        "cost_mode": args.cost,
+        "w_safety": args.w_safety,
+        "w_rule": args.w_rule,
+        "cc_eps": args.cc_eps,
+        "cc_eta": args.cc_eta,
+        "w_delta": args.w_delta,
 
         # per-scene scalars
         "collision": [],
@@ -254,8 +253,11 @@ if __name__ == "__main__":
         "timing_ctrl_ms": [],   # list of dict stats, one per scene (or None)
         "timing_loop_ms": [],
 
-        # optional: to debug mapping
+        # evaluation windows, in the order of the per-window lists
         "scene_ids": [],
+
+        # per-step arrays (one dict per scene): collisions, infeasible, and controller diagnostics
+        "per_step": [],
     }
 
     print(f'dataset: {args.dataset} / controller: {args.controller}')
@@ -311,6 +313,16 @@ if __name__ == "__main__":
         else:
             dict_to_save['miscoverage'].append(float("nan"))
 
+        # per-step arrays (logging only; NaN-safe via to_json_safe + allow_nan)
+        ps_out = {
+            "collisions": np.asarray(eval_metric.get("collisions", []), dtype=np.float64).tolist(),
+            "infeasible": np.asarray(eval_metric.get("infeasible", []), dtype=np.float64).tolist(),
+            "costs": np.asarray(eval_metric.get("costs", []), dtype=np.float64).tolist(),
+        }
+        for k, arr in (eval_metric.get("per_step", {}) or {}).items():
+            ps_out[k] = np.asarray(arr, dtype=np.float64).tolist()
+        dict_to_save["per_step"].append(ps_out)
+
         # timing (optional)
         t_ctrl = eval_metric.get("timing_ctrl_ms", None)
         t_loop = eval_metric.get("timing_loop_ms", None)
@@ -320,7 +332,7 @@ if __name__ == "__main__":
     # ---- final JSON-safe conversion (extra safety) ----
     dict_to_save = to_json_safe(dict_to_save)
 
-    save_dir = os.path.join(os.path.dirname(__file__), 'metric')
+    save_dir = args.out_dir or os.path.join(os.path.dirname(__file__), 'metric')
     os.makedirs(save_dir, exist_ok=True)
 
     # Honor --out-suffix so per-seed sweeps (sweep_2d_seeds.sh, the delta_evade sweep)

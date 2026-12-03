@@ -451,6 +451,11 @@ def run_one_episode_visual_3d(
     return_fields: bool = False,
     safety_mode: str = "hard",
     w_safety: float = 300.0,
+    w_rule: str = "fixed",        # "fixed" (weight w_safety) | "theorem" (budget rule: per-step weight w_t)
+    w_delta: float = 0.2,         # violation budget (m) of the budget rule
+    cp_params_path: Optional[str] = None,   # envelope fitted offline on other seeds (quadrotor/calib_3d.py); None = calibrate on this env
+    grid_eval: bool = False,      # see FunctionalCPMPC3D
+    grid_margin: bool = True,
 ):
     safe_rad = ROBOT_RAD + OBSTACLE_RAD
 
@@ -475,7 +480,10 @@ def run_one_episode_visual_3d(
         [cov_min, cov_max, cov_min, cov_max, z_max, z_max + margin],
     ]
 
-    if n_calib_samples > 0:
+    if cp_params_path:
+        # env.reset() reproduces the same obstacle field, so calibrating on `env` would use steps 0..n-1 of the evaluated episode
+        residuals = np.zeros((0, time_horizon, X.shape[0], X.shape[1], X.shape[2]), dtype=np.float32)
+    elif n_calib_samples > 0:
         residuals, _ = build_training_residuals_from_env_3d(
             env,
             n_samples=n_calib_samples,
@@ -494,6 +502,10 @@ def run_one_episode_visual_3d(
 
     g_upper_grid = None
     cp_params = None
+    if CP and cp_params_path:
+        import pickle
+        with open(cp_params_path, "rb") as f:
+            cp_params = pickle.load(f)
 
     if CP and residuals.shape[0] > 0:
         g_upper_grid, cp_params = get_envelopes_value_and_function(
@@ -528,6 +540,10 @@ def run_one_episode_visual_3d(
         CP=CP,
         safety_mode=safety_mode,
         w_safety=w_safety,
+        w_rule=w_rule,
+        w_delta=w_delta,
+        grid_eval=grid_eval,
+        grid_margin=grid_margin,
     )
 
     # ----------------------------
@@ -727,52 +743,3 @@ def run_one_episode_visual_3d(
             "obstacle_rad": float(OBSTACLE_RAD),
         }
     return out
-
-
-if __name__ == "__main__":
-    env = QuadWorldEnv3D(
-        dt=0.1,
-        horizon=20,
-        n_obs=280,
-        world_bounds_xyz=((-3, 7), (-3, 7), (0.0, 8.0)),
-        seed=2,
-
-        pred_model_noise=0.20,
-
-        obs_process_noise=0.22,
-        gt_future_noise=0.20,
-
-        mode_switch_p=0.95,
-        mode_min_ttl=1,
-        mode_max_ttl=6,
-        turn_rate_std=3.0,
-        stop_go_p=0.6,
-        gui = False
-    )
-
-    run_one_episode_visual_3d(
-        env,
-        nx=40,
-        ny=40,
-        nz=40,
-        time_horizon=12,
-        alpha=0.10,
-        p_base=5,
-        k_mix=10,
-        test_size=0.30,
-        random_state=0,
-        n_jobs=max(1, (os.cpu_count() or 4) - 2),
-        backend="loky",
-        n_skip=4,
-        n_paths=2000,
-        max_steps=250,
-        i_view=0,
-        n_calib_samples=120,
-        goal_finish_dist=0.3,
-        mc_stride=2,
-        CP=True,
-        save_rrd=False,
-        rrd_path="cp_mpc_3d.rrd",
-        only_log_every=1,
-        visualize=True,
-    )

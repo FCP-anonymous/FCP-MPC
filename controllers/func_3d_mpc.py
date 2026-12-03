@@ -232,12 +232,23 @@ class FunctionalCPMPC3D:
         endpoint_sigma: float = 1.0,
         safety_mode: str = "hard",   # "hard": filter unsafe paths; "soft": penalize
         w_safety: float = 300.0,     # soft-penalty weight on conformal-margin violation
+        w_rule: str = "fixed",       # "fixed" (weight w_safety) | "theorem" (budget rule: per-step weight w_t)
+        w_delta: float = 0.2,        # violation budget (m) of the budget rule
+        w_floor: float = 1.0,        # lower bound of w_t
+        grid_eval: bool = False,     # evaluate L = D_pred - U at the nearest grid point of each candidate (the x-bar of the
+                                     # paper's MPC constraint), with one nearest-obstacle query per visited grid cell instead of per candidate point
+        grid_margin: bool = True,    # with grid_eval: add the discretization resolution delta_d to the clearance threshold, as that constraint does
     ):
+        self.grid_eval, self.grid_margin = bool(grid_eval), bool(grid_margin)
+        self.n_point_queries = 0     # candidate points scored / distance queries actually made (equal without grid_eval)
+        self.n_dist_queries = 0
         self.xs = np.asarray(xs, dtype=np.float32)
         self.ys = np.asarray(ys, dtype=np.float32)
         self.zs = np.asarray(zs, dtype=np.float32)
         self.nx, self.ny, self.nz = self.xs.size, self.ys.size, self.zs.size
         self.Xg, self.Yg, self.Zg = _build_grid_from_axes(self.xs, self.ys, self.zs)
+        # discretization resolution delta_d: the largest distance from a point of the workspace to its nearest grid point
+        self.delta_d = 0.5 * float(np.sqrt(sum(float(np.max(np.diff(a))) ** 2 for a in (self.xs, self.ys, self.zs))))
 
         self.n_steps = int(n_steps)
         self.dt = float(dt)
@@ -265,6 +276,10 @@ class FunctionalCPMPC3D:
         self.endpoint_sigma = float(endpoint_sigma)
         self.safety_mode = str(safety_mode)
         self.w_safety = float(w_safety)
+        self.w_rule, self.w_delta, self.w_floor = str(w_rule).lower(), float(w_delta), float(w_floor)
+        if self.w_rule not in ("fixed", "theorem"):
+            raise ValueError(f"w_rule must be 'fixed' or 'theorem', got '{w_rule}'")
+        self.last_w_t = float(w_safety)
 
         self.params: Dict[int, CPStepParameters] = {}
         self.U_grid: Optional[np.ndarray] = None
@@ -550,7 +565,7 @@ class FunctionalCPMPC3D:
         vels_t = c1 + 2*c2*tt + 3*c3*tt**2 + 4*c4*tt**3 + 5*c5*tt**4
         vels_xyz = np.transpose(vels_t, (1, 0, 2))  # (P,T+1,3)
 
-        # Output: [vx, vy, w, vz] (keep your original internal order)
+        # Output: [vx, vy, w, vz]
         out_vels = np.zeros((self.n_paths, self.n_steps, 4), dtype=np.float32)
 
         raw_vx = vels_xyz[:, :-1, 0]
@@ -583,6 +598,35 @@ class FunctionalCPMPC3D:
 
         return paths, out_vels
     
+    def _pred_dist_and_U(self, x_t: np.ndarray, obs_pts: np.ndarray, t: int):
+        """Predicted nearest-obstacle distance and envelope value for the candidate points x_t (N,3) at horizon index t.
+        Default: distance at the point itself, envelope by trilinear lookup. With grid_eval both are taken at the nearest grid
+        point; candidates that fall in the same cell share one nearest-obstacle query."""
+        self.n_point_queries += int(x_t.shape[0])
+        if not self.grid_eval:
+            self.n_dist_queries += int(x_t.shape[0])
+            dists = np.min(np.linalg.norm(x_t[:, None, :] - obs_pts[None, :, :], axis=-1), axis=1).astype(np.float32)
+            U_vals = self.evaluate_U_batch(x_t, t) if self.CP else np.zeros((x_t.shape[0],), dtype=np.float32)
+            return dists, U_vals
+        idx = [np.clip(np.rint((x_t[:, d] - ax[0]) / (ax[-1] - ax[0]) * (ax.size - 1)).astype(np.int64), 0, ax.size - 1)
+               for d, ax in enumerate((self.xs, self.ys, self.zs))]                              # nearest grid index along x, y, z
+        cells, inv = np.unique((idx[2] * self.ny + idx[1]) * self.nx + idx[0], return_inverse=True)
+        k, j, i = cells // (self.ny * self.nx), (cells // self.nx) % self.ny, cells % self.nx
+        pts = np.stack([self.xs[i], self.ys[j], self.zs[k]], axis=1)
+        self.n_dist_queries += int(cells.size)
+        d_cell = np.min(np.linalg.norm(pts[:, None, :] - obs_pts[None, :, :], axis=-1), axis=1).astype(np.float32)
+        if self.CP and self.U_grid is not None:
+            U_cell = self.U_grid[int(np.clip(t, 0, self.U_grid.shape[0] - 1))][k, j, i].astype(np.float32)
+        else:
+            U_cell = np.zeros(cells.size, dtype=np.float32)
+        return d_cell[inv], U_cell[inv]
+
+    def _threshold(self, t: int) -> float:
+        """Clearance threshold at horizon index t: r_safe (+ delta_d with grid evaluation) minus the horizon relaxation."""
+        delta_evade = 0.5 * self.a_lat * (t * self.dt) ** 2
+        base = self.safe_rad + (self.delta_d if (self.grid_eval and self.grid_margin) else 0.0)
+        return max(0.0, base - delta_evade)
+
     def aabb_contains_points(self, p: np.ndarray, box, inflate: float):
         xmin, xmax, ymin, ymax, zmin, zmax = box
         xmin -= inflate; xmax += inflate
@@ -649,18 +693,12 @@ class FunctionalCPMPC3D:
 
             x_t = paths[check_idxs, t + 1, :].astype(np.float32, copy=False)  # (N,3)
 
-            # nearest obstacle distance
-            dists = np.min(np.linalg.norm(x_t[:, None, :] - obs_pts[None, :, :], axis=-1), axis=1).astype(np.float32)
-
-            if self.CP:
-                U_vals = self.evaluate_U_batch(x_t, t)  # (N,)
-            else:
-                U_vals = np.zeros((x_t.shape[0],), dtype=np.float32)
+            # predicted nearest-obstacle distance and envelope value
+            dists, U_vals = self._pred_dist_and_U(x_t, obs_pts, t)
 
             # Horizon-dependent clearance relaxation at far-horizon steps (Delta_0 = 0 keeps
             # the applied/1-step at full clearance; the bound U is untouched).
-            delta_evade = 0.5 * self.a_lat * (t * self.dt) ** 2
-            eff_safe = max(0.0, self.safe_rad - delta_evade)
+            eff_safe = self._threshold(t)
             unsafe_t = (dists - U_vals) < eff_safe
             unsafe[check_idxs] |= unsafe_t
 
@@ -686,10 +724,8 @@ class FunctionalCPMPC3D:
             if obs_pts.shape[0] == 0:
                 continue
             x_t = paths[:, t + 1, :].astype(np.float32, copy=False)
-            dists = np.min(np.linalg.norm(x_t[:, None, :] - obs_pts[None, :, :], axis=-1), axis=1)
-            U_vals = self.evaluate_U_batch(x_t, t) if self.CP else np.zeros(P, dtype=np.float32)
-            delta_evade = 0.5 * self.a_lat * (t * self.dt) ** 2
-            eff_safe = max(0.0, self.safe_rad - delta_evade)
+            dists, U_vals = self._pred_dist_and_U(x_t, obs_pts, t)
+            eff_safe = self._threshold(t)
             viol = np.maximum(0.0, eff_safe - (dists - U_vals))
             pen += (viol * viol).astype(np.float32)
         return pen
@@ -704,7 +740,13 @@ class FunctionalCPMPC3D:
 
         total_cost = term_cost + inter_cost + ctrl_cost
         if safety_pen is not None:
-            total_cost = total_cost + self.w_safety * safety_pen
+            w_used = self.w_safety
+            if self.w_rule == "theorem":
+                # theorem rule: w_t = (L(z°) - L^unc) / delta^2 keeps the penalty-induced incursion below delta
+                vmin = int(np.argmin(safety_pen))
+                w_used = max(self.w_floor, (float(total_cost[vmin]) - float(np.min(total_cost))) / (self.w_delta ** 2))
+            self.last_w_t = float(w_used)
+            total_cost = total_cost + w_used * safety_pen
         best_idx = int(np.argmin(total_cost))
         return best_idx, float(total_cost[best_idx])
     

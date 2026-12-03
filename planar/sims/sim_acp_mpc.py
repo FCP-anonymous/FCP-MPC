@@ -32,7 +32,10 @@ def run_acp_mpc(
         robot_rad,
         obstacle_rad,
         target_miscoverage_level,
-        step_size
+        step_size,
+        sampler_seed=0,          # RNG seed of the MPC sampler
+        warmup_steps=0,          # forced-idle steps at the start of each window
+        cost_mode="tracking",    # "tracking" | "time" (minimum time)
 ):
 
     prediction_dict, histories_dict, futures_dict = predictions['prediction'], predictions['history'], predictions['future']
@@ -41,7 +44,7 @@ def run_acp_mpc(
         assert asset_dir is not None
         print('dataset frames loaded from', asset_dir)
 
-    stat_dir = os.path.join(os.path.dirname(__file__), 'stats', dataset, 'acp-mpc')
+    stat_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'results', 'planar', 'plots', dataset, 'acp-mpc')
 
     os.makedirs(stat_dir, exist_ok=True)
 
@@ -71,8 +74,10 @@ def run_acp_mpc(
             n_skip=2,  # match FCP's control-blocking granularity (sampling-based MPC)
             robot_rad=robot_rad,
             target_miscoverage_level=target_miscoverage_level,
-            step_size=step_size
+            step_size=step_size,
+            seed=int(sampler_seed),
         )
+        controller.cost_mode = cost_mode
 
         if len(prediction_dict.keys()) == 0:
             return
@@ -92,7 +97,6 @@ def run_acp_mpc(
         ts_key = scenario_begin
         while count < max_n_steps:
             if ts_key in prediction_dict:
-                # print('[t={}]'.format(ts_key), end='')
 
                 p_dict = prediction_dict[ts_key]
                 h_dict = histories_dict[ts_key]
@@ -103,7 +107,7 @@ def run_acp_mpc(
                     coverages = np.mean(coverages)
                     eval_metrics['miscoverage'].append(1. - coverages)
 
-                if count < 15:
+                if count < warmup_steps:
 
                     velocity = np.array([0., 0.])
                     info = {'feasible': True,
@@ -148,11 +152,9 @@ def run_acp_mpc(
                         eval_metrics['infeasible'].append(infeasible)
 
                 if not info['feasible']:
-                    # print('infeasible')
                     velocity = np.array([0., 0.])
-                    # print('linear_x={} / angular_z={} (infeasible)'.format(*velocity))
                 else:
-                    if count >= 15 and not done:
+                    if count >= warmup_steps and not done:
                         cost = info['cost']
                         eval_metrics['costs'].append(cost)
                         loop_times_ms.append((time.perf_counter() - t_loop0) * 1000.0)
@@ -189,7 +191,6 @@ def run_acp_mpc(
         errors_cumul = np.cumsum(errors)
         errors_asymptotic = errors_cumul / (1 + np.arange(errors_cumul.size))
 
-        # print(np.max(errors_mean, axis=0))
         plt.plot(errors_asymptotic)
     plt.axhline(y=target_miscoverage_level, xmin=0, xmax=xmax, color='black', linestyle='dashed')
     plt.xlabel('simulation step')

@@ -1,0 +1,35 @@
+\begin{tabular}{llccccc}
+\hline
+Dataset & Method & Collision rate $\downarrow$ & Infeasible rate $\downarrow$ & Steps to goal $\downarrow$ & Ctrl.\ time (ms) $\downarrow$ & Goal reached $\uparrow$ \\
+\hline
+eth & ACP-MPC~\cite{dixit2023adaptive} & $0.079\pm0.020$ & $0.457\pm0.041$ & $91.8\pm6.1$ & $\mathbf{0.90}\pm0.11$ & 40\% \\
+ & CC-MPC~\cite{lekeufack2024decision} & $0.064\pm0.016$ & N/A & $74.0\pm3.8$ & $1.02\pm0.13$ & 77\% \\
+ & ECP-MPC~\cite{shin2025egocentric} & $0.059\pm0.007$ & $\mathbf{0.379}\pm0.049$ & $91.3\pm11.9$ & $35.23\pm4.90$ & 23\% \\
+ & FCP-MPC (hard) & $0.081\pm0.015$ & $0.470\pm0.032$ & $92.2\pm0.9$ & $1.00\pm0.14$ & 33\% \\
+ & FCP-MPC (soft) & $\mathbf{0.027}\pm0.017$ & N/A & $\mathbf{68.9}\pm4.4$ & $1.65\pm0.14$ & \textbf{97\%} \\
+\hline
+hotel & ACP-MPC~\cite{dixit2023adaptive} & $0.100\pm0.039$ & $0.717\pm0.023$ & $98.6\pm3.2$ & $\mathbf{1.18}\pm0.30$ & 7\% \\
+ & CC-MPC~\cite{lekeufack2024decision} & $0.070\pm0.024$ & N/A & $65.3\pm12.5$ & $1.35\pm0.29$ & 70\% \\
+ & ECP-MPC~\cite{shin2025egocentric} & $0.072\pm0.037$ & $0.434\pm0.038$ & $93.8\pm8.9$ & $43.58\pm2.65$ & 13\% \\
+ & FCP-MPC (hard) & $0.142\pm0.037$ & $\mathbf{0.316}\pm0.051$ & $71.0\pm3.2$ & $1.48\pm0.12$ & 67\% \\
+ & FCP-MPC (soft) & $\mathbf{0.029}\pm0.026$ & N/A & $\mathbf{43.5}\pm4.7$ & $1.90\pm0.05$ & \textbf{100\%} \\
+\hline
+univ & ACP-MPC~\cite{dixit2023adaptive} & $\mathbf{0.008}\pm0.003$ & $0.770\pm0.033$ & $300.0\pm0.0$ & $4.41\pm0.60$ & 0\% \\
+ & CC-MPC~\cite{lekeufack2024decision} & $0.097\pm0.010$ & N/A & $289.8\pm10.7$ & $5.28\pm0.64$ & 20\% \\
+ & ECP-MPC~\cite{shin2025egocentric} & $0.195\pm0.030$ & $0.664\pm0.076$ & $293.2\pm11.1$ & $69.49\pm3.40$ & 10\% \\
+ & FCP-MPC (hard) & $0.063\pm0.021$ & $\mathbf{0.483}\pm0.067$ & $300.0\pm0.0$ & $\mathbf{2.95}\pm0.27$ & 0\% \\
+ & FCP-MPC (soft) & $0.048\pm0.034$ & N/A & $\mathbf{262.0}\pm21.5$ & $6.29\pm0.28$ & \textbf{33\%} \\
+\hline
+zara1 & ACP-MPC~\cite{dixit2023adaptive} & $0.207\pm0.028$ & $0.752\pm0.035$ & $100.0\pm0.0$ & $\mathbf{0.88}\pm0.19$ & 0\% \\
+ & CC-MPC~\cite{lekeufack2024decision} & $0.106\pm0.027$ & N/A & $\mathbf{76.7}\pm7.7$ & $1.00\pm0.20$ & \textbf{63\%} \\
+ & ECP-MPC~\cite{shin2025egocentric} & $0.129\pm0.032$ & $\mathbf{0.339}\pm0.055$ & $82.9\pm12.5$ & $43.30\pm2.57$ & 40\% \\
+ & FCP-MPC (hard) & $0.201\pm0.031$ & $0.476\pm0.062$ & $99.9\pm0.2$ & $1.06\pm0.18$ & 3\% \\
+ & FCP-MPC (soft) & $\mathbf{0.094}\pm0.035$ & N/A & $86.6\pm10.0$ & $1.83\pm0.26$ & 40\% \\
+\hline
+zara2 & ACP-MPC~\cite{dixit2023adaptive} & $0.206\pm0.015$ & $0.801\pm0.041$ & $100.0\pm0.0$ & $\mathbf{1.05}\pm0.15$ & 0\% \\
+ & CC-MPC~\cite{lekeufack2024decision} & $0.080\pm0.019$ & N/A & $90.1\pm5.1$ & $1.13\pm0.14$ & 50\% \\
+ & ECP-MPC~\cite{shin2025egocentric} & $0.238\pm0.013$ & $0.443\pm0.017$ & $94.3\pm4.7$ & $44.47\pm1.32$ & 50\% \\
+ & FCP-MPC (hard) & $0.171\pm0.047$ & $\mathbf{0.346}\pm0.090$ & $92.3\pm5.4$ & $1.22\pm0.39$ & 50\% \\
+ & FCP-MPC (soft) & $\mathbf{0.079}\pm0.026$ & N/A & $\mathbf{79.8}\pm7.6$ & $1.93\pm0.13$ & \textbf{73\%} \\
+\hline
+\end{tabular}

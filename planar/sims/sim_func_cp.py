@@ -7,7 +7,6 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.
 del _os, _sys
 
 import os
-import pickle
 from typing import Dict, List, Optional, Tuple, Any
 
 import numpy as np
@@ -15,12 +14,12 @@ import time
 
 from utils import build_grid, distance_field_points
 from sims.sim_utils import min_dist_robot_to_peds, unicycle_step
-from cp.functional_cp import CPStepParameters, get_envelopes_value_and_function
+from cp.functional_cp import CPStepParameters
 from controllers.func_cp_mpc import FunctionalCPMPC, FuncMPCWeights
 
 
 # -------------------------
-# Helpers from your visual code
+# Helpers: world bounds and grid of an evaluation window
 # -------------------------
 def _collect_points_for_bounds(
     pred_all: dict,
@@ -147,72 +146,6 @@ def build_training_residuals_from_file(
     return np.stack(residuals, axis=0)
 
 
-def calibrate_or_load_cp(
-    *,
-    cache_path: str,
-    all_data: dict,
-    Xg: np.ndarray,
-    Yg: np.ndarray,
-    world_center: np.ndarray,
-    time_horizon: int,
-    p_base: int,
-    k_mix: int,
-    alpha: float,
-    test_size: float,
-    random_state: int,
-    n_jobs: int,
-    backend: str,
-) -> Tuple[np.ndarray, List[CPStepParameters]]:
-    def _fit_and_cache() -> Tuple[np.ndarray, List[CPStepParameters]]:
-        all_scenes = sorted(list(all_data["prediction"].keys()))
-        residuals = build_training_residuals_from_file(
-            all_data_dict=all_data,
-            scene_ids=all_scenes,
-            Xg=Xg,
-            Yg=Yg,
-            world_center=world_center,
-            time_horizon=time_horizon,
-        )
-
-        g_upper_grid, cp_params = get_envelopes_value_and_function(
-            residuals_train=residuals,
-            p_base=p_base,
-            K=k_mix,
-            alpha=alpha,
-            test_size=test_size,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            backend=backend,
-        )
-
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-        with open(cache_path, "wb") as f:
-            pickle.dump(
-                {
-                    "g_upper_grid": g_upper_grid.astype(np.float32),
-                    "cp_params": cp_params,
-                },
-                f,
-            )
-
-        return g_upper_grid.astype(np.float32), cp_params
-
-    if os.path.isfile(cache_path):
-        with open(cache_path, "rb") as f:
-            obj = pickle.load(f)
-
-        g_upper_grid = obj.get("g_upper_grid")
-        cp_params = obj.get("cp_params")
-
-        if g_upper_grid is not None and cp_params is not None:
-            return np.asarray(g_upper_grid, dtype=np.float32), cp_params
-
-        # Legacy cache missing cp_params – recompute to populate new format.
-        return _fit_and_cache()
-
-    return _fit_and_cache()
-
-
 def stack_pred_from_p_dict(p_dict: Dict, horizon: int) -> Tuple[np.ndarray, np.ndarray]:
     pids = list(p_dict.keys())
     M = len(pids)
@@ -266,23 +199,25 @@ def run_fcp_mpc(
     safety_mode: str = "hard",              # "hard" = filter paths; "soft" = penalty in cost
     w_safety: float = 50.0,                 # soft-mode safety-shaping weight (declared hyperparameter)
     evade_relax_scale: float = 1.0,         # far-horizon clearance relaxation scale (1.0=orig, 0.0=strict)
+    sampler_seed: int = 0,                  # RNG seed of the MPC sampler
+    gap_policy: str = "break",              # frames without predictions: "break" (end the episode) | "skip" (as the baseline sims)
+    online_rule: str = "aci",               # online rule of the adaptive variants (cp/online_rules.py)
+    online_gamma: Optional[float] = None,   # its step size; None = rule default
+    online_window: Optional[int] = None,    # window of the "window" / "pid" rules
+    cost_mode: str = "tracking",            # "tracking" | "time" (minimum time)
+    w_rule: str = "fixed",                  # "fixed" (weight w_safety) | "theorem" (budget rule: per-step weight w_t)
+    w_delta: float = 1.0 / np.sqrt(2.0),    # violation budget (m) of the budget rule
 ):
     # ----- fixed controller settings -----
-    # Horizon unified to 12 = the predictor's horizon = the baselines' horizon, for a clean
-    # fair comparison. (Earlier FCP used 17, but steps 13-17 had masked obstacle predictions,
-    # so this matches the obstacle-aware horizon and only drops the goal-seeking lookahead.)
+    # Horizon 12 = the predictor's horizon = the baselines' horizon.
     time_horizon = 12
     grid_H = 128
     grid_W = 128
     n_skip = 2
     n_paths = 1200
 
-    p_base = 5
-    k_mix = 7
-    test_size = 0.30
-    random_state = 0
-    n_jobs = max(1, (os.cpu_count() or 4) - 2)
-    backend = "loky"
+    p_base = int(os.environ.get("FCP_P_BASE", "2"))   # FPCA modes per horizon step
+    k_mix = int(os.environ.get("FCP_K_MIX", "3"))     # GMM components
 
     alpha = float(target_miscoverage_level)
 
@@ -296,7 +231,7 @@ def run_fcp_mpc(
     safe_thresh = float(robot_rad + obstacle_rad)
 
     for scene_begin in scenarios:
-        # --- infer world bounds from this scenario (same as your visual code) ---
+        # --- world bounds of this evaluation window ---
         points_xy = _collect_points_for_bounds(
             pred_all=pred_all,
             hist_all=hist_all,
@@ -309,28 +244,9 @@ def run_fcp_mpc(
         world_center, box, _ = _infer_world(points_xy, margin=2.0)
         xs, ys, Xg, Yg = build_grid(float(box), int(grid_H), int(grid_W))
 
-        # --- CP calibration cache path (per dataset + scenario + key hyperparams) ---
-        cache_dir = os.path.join(os.path.dirname(__file__), "cp_cache")
-        cache_path = os.path.join(
-            cache_dir,
-            f"{dataset}_H{time_horizon}_G{grid_H}x{grid_W}_a{alpha:.3f}_p{p_base}_k{k_mix}.pkl",
-        )
-
-        _, cp_params = calibrate_or_load_cp(
-            cache_path=cache_path,
-            all_data=predictions,
-            Xg=Xg,
-            Yg=Yg,
-            world_center=world_center,
-            time_horizon=time_horizon,
-            p_base=p_base,
-            k_mix=k_mix,
-            alpha=alpha,
-            test_size=test_size,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            backend=backend,
-        )
+        # --- held-out envelope of this evaluation window (planar/calib_2d.py; cached under results/planar/envelopes) ---
+        from calib_2d import calibrate
+        cp_params = calibrate(predictions, dataset, scene_begin, max_n_steps, Xg, Yg, world_center, time_horizon, p_base, k_mix, alpha)
 
         # --- controller ---
         ctrl = FunctionalCPMPC(
@@ -349,12 +265,18 @@ def run_fcp_mpc(
             min_angular_z=float(min_angular_z),
             max_angular_z=float(max_angular_z),
             n_paths=int(n_paths),
-            seed=0,
+            seed=int(sampler_seed),
             CP=True,
             adaptive=bool(adaptive),
             safety_mode=str(safety_mode),
             weights=FuncMPCWeights(w_safety=float(w_safety)),
             evade_relax_scale=float(evade_relax_scale),
+            online_rule=str(online_rule),
+            online_gamma=online_gamma,
+            online_window=online_window,
+            cost_mode=str(cost_mode),
+            w_rule=str(w_rule),
+            w_delta=float(w_delta),
         )
 
         robot_xy = np.asarray(init_robot_pose[:2], dtype=np.float32).copy()
@@ -365,15 +287,27 @@ def run_fcp_mpc(
         collisions = []
         infeasible = []
         costs = []
+        # per-step diagnostics (logging only): realized min distance at time t, applied command,
+        # and the soft-penalty quantities of the applied plan / candidate pool.
+        _nan = float("nan")
+        ps = {k: [] for k in ("dmin", "cmd_v", "cmd_w", "v_applied", "V_applied", "V_min_pool",
+                              "v1_min_pool", "L_applied", "L_at_Vmin", "L_min_pool", "frac_pool_v1_zero", "n_obs",
+                              "afcp_c1", "afcp_err1", "afcp_a1", "w_t")}
 
         ctrl_times_ms: List[float] = []
         loop_times_ms: List[float] = []
 
-        # evaluation loop
-        for k in range(int(max_n_steps)):
-            ts_key = int(scene_begin) + k
+        # evaluation loop; gap_policy "break" ends the episode at the first frame without predictions, "skip" skips it
+        k = 0
+        ts_key = int(scene_begin) - 1
+        last_key = max(pred_all.keys())
+        while k < int(max_n_steps):
+            ts_key += 1
             if ts_key not in pred_all or ts_key not in hist_all:
+                if gap_policy == "skip" and ts_key <= last_key:
+                    continue
                 break
+            k += 1
 
             # stop if reached goal
             if float(np.linalg.norm(robot_xy - goal)) <= 0.6:
@@ -393,6 +327,7 @@ def run_fcp_mpc(
                 boxes=[],
                 obst_pred_traj=pred,
                 obst_mask=obst_mask,
+                obst_ids=list(p_dict.keys()),   # agent ids for the matched online update (unused otherwise)
                 goal=goal,
                 # Realized obstacle positions for the online ACP coefficient update.
                 # Without this, CPOnlineAdapter never sees ground truth and the
@@ -411,6 +346,16 @@ def run_fcp_mpc(
             else:
                 v, w = 0.0, 0.0
                 costs.append(float("nan"))
+            ss = info.get("soft_stats") or {}
+            for kk in ("v_applied", "V_applied", "V_min_pool", "v1_min_pool", "L_applied", "L_at_Vmin", "L_min_pool", "frac_pool_v1_zero", "w_t"):
+                ps[kk].append(float(ss.get(kk, _nan)) if feasible else _nan)
+            ps["cmd_v"].append(v); ps["cmd_w"].append(w)
+            # online-update log of the applied step (i = 1): multiplier in use, and err / required multiplier of the
+            # residual field that matured at this frame (NaN when static or when nothing matured)
+            af = info.get("afcp_stats") or {}
+            ps["afcp_c1"].append(float(af.get("c1", _nan)))
+            ps["afcp_err1"].append(float(af.get("err1", _nan)))
+            ps["afcp_a1"].append(float(af.get("a1", _nan)))
 
             # collision check uses CURRENT observed positions at time t
             p_now = get_current_obs_from_history(h_dict)
@@ -420,6 +365,8 @@ def run_fcp_mpc(
                 dmin = float(min_dist_robot_to_peds(robot_xy, p_now))
             is_coll = (dmin < safe_thresh)
             collisions.append(1 if is_coll else 0)
+            ps["dmin"].append(float(dmin) if np.isfinite(dmin) else _nan)
+            ps["n_obs"].append(int(p_now.shape[0]))
 
             # step
             robot_xy, robot_th = unicycle_step(robot_xy, robot_th, v, w, float(dt))
@@ -428,7 +375,7 @@ def run_fcp_mpc(
         traj_arr = np.stack(traj, axis=0).astype(np.float32)
         traj_out.append(traj_arr)
 
-        # pack metrics in the format your main runner expects
+        # metrics in the format runner_2d.py expects
         metric_dict[int(scene_begin)] = {
             "collisions": np.asarray(collisions, dtype=np.int32),
             "infeasible": np.asarray(infeasible, dtype=np.int32),
@@ -436,6 +383,7 @@ def run_fcp_mpc(
             "exit_time": int(len(collisions)),  # steps executed
             "timing_ctrl_ms": np.asarray(ctrl_times_ms, dtype=np.float32),
             "timing_loop_ms": np.asarray(loop_times_ms, dtype=np.float32),
+            "per_step": {k: np.asarray(v_, dtype=np.float64) for k, v_ in ps.items()},
         }
 
     # to keep parity: return a single ndarray. easiest: pad to max length

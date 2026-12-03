@@ -1,0 +1,15 @@
+\begin{tabular}{lcccc}
+\hline
+ & \multicolumn{2}{c}{Abrupt shift} & \multicolumn{2}{c}{Long run} \\
+\cline{2-3}\cline{4-5}
+Rule & Cov.\ $\uparrow$ & Recov.\ $\downarrow$ & Recorded & Drift \\
+\hline
+Static & 0.771 & 169 & 0.839 & 0.838 \\
+ACI~\cite{gibbs2021adaptive}, $\gamma=0.05$ (ours) & 0.789 & 141 & 0.898 & 0.896 \\
+ACI~\cite{gibbs2021adaptive}, $\gamma=0.2$ & 0.845 & 67 & 0.900 & 0.899 \\
+SF-OGD & 0.810 & 82 & 0.898 & 0.899 \\
+Conformal PID~\cite{angelopoulos2023pid} & 0.864 & 60 & -- & -- \\
+DtACI~\cite{gibbs2024conformal} & 0.857 & 58 & 0.908 & 0.882 \\
+Sliding window, $W=40$ & \textbf{0.879} & \textbf{49} & 0.919 & 0.797 \\
+\hline
+\end{tabular}

@@ -105,7 +105,7 @@ class QuadWorldEnv3D(BaseAviary):
         stop_go_p: float = 0.1,
         # Motion-mode mixture for the structural distribution-shift study.
         # Probability vector over [CV, Turn, Wander, Stop-Go]. None => uniform
-        # (the legacy behaviour, exactly equivalent to rng.integers(0, 4)).
+        # (equivalent to rng.integers(0, 4)).
         # Calibration vs. deployment are made to differ ONLY through this knob:
         # a CV-leaning vector at calibration time and a turn/stop-go-heavy vector
         # at deployment time produce a shift the frozen CV predictor cannot track.
@@ -117,8 +117,12 @@ class QuadWorldEnv3D(BaseAviary):
         goal_steer_gain: float = 0.3,           # how fast velocity turns toward the goal direction
         # GUI
         gui: bool = False,
+        start_z: float = 1.0,           # start altitude (m)
+        obstacle_physics: bool = True,  # collision shapes on the obstacle bodies; False in the benchmark episodes (collisions are counted geometrically)
     ):
         self.dt = float(dt)
+        self.start_z = float(start_z)
+        self.obstacle_physics = bool(obstacle_physics)
         self.H = int(horizon)
         self.xlim, self.ylim, self.zlim = world_bounds_xyz
         
@@ -368,7 +372,8 @@ class QuadWorldEnv3D(BaseAviary):
             self.history_xyz[pid] = [pos.copy()]
             
             # Create PyBullet Body (Kinematic)
-            uid = p.createMultiBody(baseMass=0, baseCollisionShapeIndex=col_id, baseVisualShapeIndex=vis_id, basePosition=pos)
+            uid = p.createMultiBody(baseMass=0, baseCollisionShapeIndex=(col_id if self.obstacle_physics else -1),
+                                    baseVisualShapeIndex=vis_id, basePosition=pos)
             self.obs_ids.append(uid)
 
     def reset(self, seed=None, options=None):
@@ -385,7 +390,7 @@ class QuadWorldEnv3D(BaseAviary):
         self.oracle_rng = np.random.default_rng(base + 9999)
 
         # Set Drone Initial Position (Randomized within bounds or fixed safe area)
-        start_pos = np.array([0.0, 0.0, 1.0]) # Default start
+        start_pos = np.array([0.0, 0.0, self.start_z]) # Default start z = 1.0
         p.resetBasePositionAndOrientation(self.DRONE_IDS[0], start_pos, [0,0,0,1])
         # Refresh the cached kinematic state so the FIRST observation reflects the
         # reset pose (z=1.0). Without this, _getDroneStateVector returns the stale

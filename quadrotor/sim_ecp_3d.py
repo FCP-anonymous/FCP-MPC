@@ -102,6 +102,7 @@ def run_one_episode_ecp_3d_rerun(
     miscoverage_level: float = 0.10,
     step_size: float = 0.05,
     weights: Optional[MPC3DWeights] = None,
+    inf_bound_speed: float = 0.5,   # see EgocentricCPMPC3D
     # sim params
     max_steps: int = 250,
     warmup_steps: int = 0,
@@ -144,6 +145,7 @@ def run_one_episode_ecp_3d_rerun(
         miscoverage_level=float(miscoverage_level),
         step_size=float(step_size),
         weights=weights,
+        inf_bound_speed=float(inf_bound_speed),
     )
 
     wall_boxes = _make_wall_boxes(env.xlim, env.ylim, env.zlim)
@@ -352,43 +354,3 @@ def run_one_episode_ecp_3d_rerun(
         "loop_times_ms": list(timing_loop_ms) if collect_timing else [],
         "robot_traj": robot_traj_arr.tolist(),
     }
-
-
-# ----------------------------
-# Example usage
-# ----------------------------
-if __name__ == "__main__":
-    env = QuadWorldEnv3D(
-        dt=0.1,
-        horizon=20,
-        n_obs=2,
-        world_bounds_xyz=((-3.0, 7.0), (-3.0, 7.0), (0.0, 8.0)),
-        seed=2,
-        pred_model_noise=0.20,
-        obs_process_noise=0.22,
-        gt_future_noise=0.20,
-        mode_switch_p=0.95,
-        mode_min_ttl=1,
-        mode_max_ttl=6,
-        turn_rate_std=3.0,
-        stop_go_p=0.6,
-        gui=False,
-    )
-
-    weights = MPC3DWeights(w_terminal=10.0, w_intermediate=1.0, w_control=0.001)
-
-    run_one_episode_ecp_3d_rerun(
-        env,
-        time_horizon=12,
-        n_skip=4,
-        max_steps=250,
-        warmup_steps=15,
-        goal_finish_dist=0.3,
-        visualize=True,  
-        log_pred=True,
-        pred_view_idx=0,
-        only_log_every=1,
-        save_rrd=False,
-        weights=weights,
-        collect_timing=True,
-    )

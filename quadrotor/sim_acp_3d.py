@@ -36,6 +36,7 @@ def run_one_episode_acp_3d(
     step_size: float = 0.05,
     seed: int = 0,
     break_on_collision: bool = False,
+    radius_bound_speed: float = None,   # see AdaptiveCPMPC3D
     **_ignore,
 ):
     safe_rad = ROBOT_RAD + OBSTACLE_RAD
@@ -53,6 +54,7 @@ def run_one_episode_acp_3d(
         seed=seed,
         target_miscoverage_level=target_miscoverage_level,
         step_size=step_size,
+        radius_bound_speed=radius_bound_speed,
     )
 
     obs = env.reset()

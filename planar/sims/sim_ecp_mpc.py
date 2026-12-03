@@ -34,12 +34,15 @@ def run_ecp_mpc(
         robot_rad,
         obstacle_rad,
         target_miscoverage_level,
-        step_size
+        step_size,
+        sampler_seed=0,          # RNG seed of the MPC sampler
+        warmup_steps=0,          # forced-idle steps at the start of each window
+        cost_mode="tracking",    # "tracking" | "time" (minimum time)
 ):
 
     prediction_dict, histories_dict, futures_dict = predictions['prediction'], predictions['history'], predictions['future']
 
-    stat_dir = os.path.join(os.path.dirname(__file__), 'stats', dataset, 'ecp-mpc')
+    stat_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'results', 'planar', 'plots', dataset, 'ecp-mpc')
     os.makedirs(stat_dir, exist_ok=True)
     metric_dict = dict()
 
@@ -61,15 +64,17 @@ def run_ecp_mpc(
         controller = EgocentricCPMPC(
             n_steps=12,
             dt=dt,
-            min_linear_x=-min_linear_x, max_linear_x=max_linear_x,
+            min_linear_x=-min_linear_x, max_linear_x=max_linear_x,   # a single linear speed (+0.8 m/s), as in the reported runs
             min_angular_z=min_angular_z, max_angular_z=max_angular_z,
             n_skip=2,  # match FCP's control-blocking granularity (sampling-based MPC)
             robot_rad=robot_rad,
             obstacle_rad=obstacle_rad,
             calibration_set_size=15,
             step_size=step_size,
-            miscoverage_level=target_miscoverage_level
+            miscoverage_level=target_miscoverage_level,
+            seed=int(sampler_seed),
         )
+        controller.cost_mode = cost_mode
 
         if len(prediction_dict.keys()) == 0:
             return
@@ -100,7 +105,7 @@ def run_ecp_mpc(
                 err = controller.update_observations(h_dict)
                 eval_metrics['miscoverage'].append(np.mean(err))
 
-                if count < 15:
+                if count < warmup_steps:
                     velocity = np.array([0., 0.])
                     info = {'feasible': True,
                             'candidate_paths': np.array([]),
@@ -113,7 +118,6 @@ def run_ecp_mpc(
                     min_obs_dist = np.min(np.sum((obs_pos - robot_pos) ** 2, -1) ** .5)
 
                     min_goal_dist = np.sum((robot_pos - goal_pos) ** 2, -1) ** .5
-                    # print('min. goal distance={:.4f}'.format(min_goal_dist))
                     if min_goal_dist <= 0.6 and not done:
                         eval_metrics['exit_time'] = count
                         done = True
@@ -135,7 +139,6 @@ def run_ecp_mpc(
                     comp_time = time.time() - begin
                     # computation_times.append(comp_time)
 
-                    # print('computation time: {:.5f}sec /'.format(comp_time), end=' ')
 
                     t1 = time.perf_counter()
 
@@ -147,18 +150,12 @@ def run_ecp_mpc(
 
                 if not info['feasible']:
                     velocity = np.array([0., 0.])
-                    # print('linear_x={} / angular_z={} (infeasible)'.format(*velocity))
                 else:
-                    if count >= 15 and not done:
+                    if count >= warmup_steps and not done:
                         cost = info['cost']
                         eval_metrics['costs'].append(cost)
                         loop_times_ms.append((time.perf_counter() - t_loop0) * 1000.0)
-                    # velocity = np.array([1., 0.])
-                    # print('linear_x={} / angular_z={} (feasible)'.format(*velocity))
 
-                # if 'quantiles' in info.keys():
-                    # qs = info['quantiles']
-                    # print('quantiles :', np.mean(qs, axis=0))
 
                 controller.update_predictions(p_dict)
 
@@ -189,7 +186,6 @@ def run_ecp_mpc(
         xmax = max(xmax, errors.shape[0])
         errors_cumul = np.cumsum(errors)
         errors_asymptotic = errors_cumul / (1 + np.arange(errors_cumul.size))
-        # print(np.max(errors_mean, axis=0))
         plt.plot(errors_asymptotic)
     plt.axhline(y=target_miscoverage_level, xmin=0, xmax=xmax, color='black', linestyle='dashed')
     plt.xlabel('simulation step')

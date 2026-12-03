@@ -1,0 +1,30 @@
+\begin{tabular}{lllccccc}
+\hline
+Dataset & Constraint & Online adapt. & Collision rate $\downarrow$ & Infeasible rate $\downarrow$ & Steps to goal $\downarrow$ & Ctrl.\ time (ms) $\downarrow$ & Goal reached $\uparrow$ \\
+\hline
+eth & Hard & No & $\mathbf{0.081}\pm0.015$ & $0.470\pm0.032$ & $\mathbf{92.2}\pm0.9$ & $\mathbf{1.00}\pm0.14$ & \textbf{33\%} \\
+ & Hard & Yes & $0.083\pm0.017$ & $\mathbf{0.446}\pm0.038$ & $92.2\pm1.1$ & $2.06\pm0.35$ & \textbf{33\%} \\
+ & Soft & No & $0.027\pm0.017$ & N/A & $68.9\pm4.4$ & $\mathbf{1.65}\pm0.14$ & \textbf{97\%} \\
+ & Soft & Yes & $\mathbf{0.023}\pm0.013$ & N/A & $\mathbf{68.0}\pm5.2$ & $2.85\pm0.26$ & \textbf{97\%} \\
+\hline
+hotel & Hard & No & $\mathbf{0.142}\pm0.037$ & $0.316\pm0.051$ & $\mathbf{71.0}\pm3.2$ & $\mathbf{1.48}\pm0.12$ & \textbf{67\%} \\
+ & Hard & Yes & $0.143\pm0.043$ & $\mathbf{0.304}\pm0.062$ & $72.5\pm3.4$ & $2.79\pm0.22$ & \textbf{67\%} \\
+ & Soft & No & $0.029\pm0.026$ & N/A & $43.5\pm4.7$ & $\mathbf{1.90}\pm0.05$ & \textbf{100\%} \\
+ & Soft & Yes & $\mathbf{0.028}\pm0.023$ & N/A & $\mathbf{42.3}\pm4.6$ & $3.14\pm0.24$ & \textbf{100\%} \\
+\hline
+univ & Hard & No & $\mathbf{0.063}\pm0.021$ & $0.483\pm0.067$ & $300.0\pm0.0$ & $\mathbf{2.95}\pm0.27$ & \textbf{0\%} \\
+ & Hard & Yes & $0.067\pm0.030$ & $\mathbf{0.444}\pm0.063$ & $300.0\pm0.0$ & $5.94\pm1.06$ & \textbf{0\%} \\
+ & Soft & No & $\mathbf{0.048}\pm0.034$ & N/A & $\mathbf{262.0}\pm21.5$ & $\mathbf{6.29}\pm0.28$ & \textbf{33\%} \\
+ & Soft & Yes & $0.068\pm0.032$ & N/A & $270.9\pm19.0$ & $9.28\pm1.06$ & \textbf{33\%} \\
+\hline
+zara1 & Hard & No & $0.201\pm0.031$ & $0.476\pm0.062$ & $99.9\pm0.2$ & $\mathbf{1.06}\pm0.18$ & 3\% \\
+ & Hard & Yes & $\mathbf{0.198}\pm0.036$ & $\mathbf{0.456}\pm0.074$ & $\mathbf{98.2}\pm3.2$ & $2.14\pm0.27$ & \textbf{20\%} \\
+ & Soft & No & $0.094\pm0.035$ & N/A & $86.6\pm10.0$ & $\mathbf{1.83}\pm0.26$ & \textbf{40\%} \\
+ & Soft & Yes & $\mathbf{0.092}\pm0.037$ & N/A & $\mathbf{86.0}\pm12.0$ & $3.16\pm0.39$ & \textbf{40\%} \\
+\hline
+zara2 & Hard & No & $\mathbf{0.171}\pm0.047$ & $\mathbf{0.346}\pm0.090$ & $92.3\pm5.4$ & $\mathbf{1.22}\pm0.39$ & 50\% \\
+ & Hard & Yes & $0.175\pm0.048$ & $0.349\pm0.092$ & $\mathbf{91.7}\pm5.2$ & $2.43\pm0.61$ & \textbf{53\%} \\
+ & Soft & No & $\mathbf{0.079}\pm0.026$ & N/A & $\mathbf{79.8}\pm7.6$ & $\mathbf{1.93}\pm0.13$ & 73\% \\
+ & Soft & Yes & $0.086\pm0.035$ & N/A & $79.8\pm7.8$ & $3.46\pm0.33$ & \textbf{77\%} \\
+\hline
+\end{tabular}

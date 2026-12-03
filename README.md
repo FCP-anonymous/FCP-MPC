@@ -1,208 +1,110 @@
 # From Prediction Uncertainty to Conformalized Distance Fields for Safe Motion Planning
 
+Code for the simulation experiments of the paper: FCP-MPC (functional conformal prediction over the predicted distance field, hard and
+soft variants, with and without online adaptation) and the three baselines (ACP-MPC, CC-MPC, ECP-MPC), on
 
-This repository contains the experiment code for the paper. The method constructs a conformal upper envelope $U_i(x)$ over the distance-field prediction residual $S_{t+i|t}(x) = D_{t+i|t}(x) - D_{t+i}(x)$ and uses it to define a *certified lower bound* on the true distance field at every future step of an MPC rollout. The same conformal machinery is evaluated in two settings: 2-D pedestrian avoidance (ETH-UCY) and 3-D quadrotor navigation (PyBullet).
+* **2D pedestrian navigation** with ETH-UCY recordings (`eth`, `hotel`, `univ`, `zara1`, `zara2`), and
+* a **3D quadrotor benchmark** in PyBullet with 50 and 280 moving obstacles.
 
----
+Each table and each quoted number of the simulation experiments is produced by a script in `experiments/`, and `scripts/*.sh` run them
+in order.
 
-## Overview
-
-### Key idea
-
-Given an $i$-step-ahead distance-field prediction $D_{t+i|t}(x)$, the conformal upper envelope $U_i(x)$ satisfies
-
-$$\mathbb{P}\left[D_{t+i}(x) \ge D_{t+i|t}(x) - U_i(x)\;\; \forall x \in \mathcal{X}\right] \ge 1 - \alpha$$
-
-so the certified lower bound
-
-$$\mathsf{L}_{t+i|t}(x) = D_{t+i|t}(x) - U_i(x)$$
-
-can be used directly inside a motion planner.
-
-### Pipeline
+## Layout
 
 ```
-Offline calibration
-  ├─ 1. Compute residuals  S_i(x) = D_{t+i|t}(x) - D_{t+i}(x)
-  ├─ 2. FPCA decomposition → basis φ_i(x)  (cached as CPStepParameters)
-  ├─ 3. Project residuals → coefficients ξ_{i,j}; fit GMM on coefficients
-  └─ 4. Compute upper-quantile coefficients via CP calibration → U_i(x)
-
-Online calibration  (adaptive variant only)
-  └─ Adaptive update of coefficient quantiles:
-       ξ̂_j^{(t+1)} = ξ̂_j^{(t)} + γ · (𝟙[ξ_j^online > ξ̂_j^{(t)}] − α_target)
-
-Control (sampling-based MPC)
-  ├─ 1. Sample N candidate control sequences; roll out the dynamics
-  ├─ 2. Filter / penalize paths based on the certified lower bound:
-  │       hard mode: reject paths where  D̲_{t+i|t}(p) < r_safe + ε
-  │       soft mode: penalize  max(0, r_safe − D̲_{t+i|t}(p))² in the MPC cost
-  ├─ 3. ICS relaxation for large i:
-  │       Δ(i) = ½ a_lat,max (i Δt)²
-  │       effective r_safe(i) = max(0, r_safe − Δ(i))
-  └─ 4. Score feasible paths; apply first control
+controllers/     the planners: func_cp_mpc.py (FCP-MPC, 2D), func_3d_mpc.py (FCP-MPC, 3D), acp_*, ecp_*, cc.py, cp_3d_mpc.py
+cp/              functional_cp.py (FPCA + GMM envelope), online_rules.py (ACI, DtACI, conformal PID, ...)
+planar/          2D simulators (sims/), entry point runner_2d.py, held-out calibration calib_2d.py, forecasts (predictions/)
+quadrotor/       3D environment quad_env.py, simulators sim_*_3d.py, offline calibration calib_3d.py, benchmark settings benchmark.py
+experiments/     one script per result of the paper (planar/, quadrotor/); common.py holds the shared settings
+scripts/         shell entry points
+reference/       the tables of the paper as produced by this code, and the control times measured for the 3D real-time runs
+results/         created by the scripts (not tracked)
 ```
 
----
+## Install
 
-## Repository structure
-
-The experiments are split into two parallel families — `planar/` (2-D pedestrian avoidance on ETH-UCY) and `quadrotor/` (3-D drone navigation) — over a **shared core** (`utils.py`, `cp/`, `controllers/`, `viz_traj.py`) that lives at the repo root, so both families import the *same* conformal machinery and only the environment / planner differ.
-
-```
-.
-├── utils.py                  # shared: grid construction, distance fields, plotting helpers
-├── viz_traj.py               # shared: trajectory-image helpers (save_traj_image_2d / _3d)
-├── cp/
-│   └── functional_cp.py      # FPCA + GMM offline calibration (PCAGMMResidualCP, CPStepParameters)
-├── controllers/              # shared conformal controllers (2-D and 3-D)
-│   ├── func_cp_mpc.py        #   FunctionalCPMPC — 2-D FCP controller (all 4 variants)
-│   ├── acp_mpc.py · ecp_mpc.py · cc.py                          #   2-D baselines
-│   ├── func_3d_mpc.py · cp_3d_mpc.py · acp_3d_mpc.py · ecp_mpc_3d.py   #   3-D controllers
-│   └── utils.py              #   path-sampling helpers shared by 2-D and 3-D
-│
-├── planar/                   # 2-D pedestrian avoidance on ETH-UCY
-│   ├── runner_2d.py          #   main entry point
-│   ├── run.sh                #   full 2-D ablation sweep
-│   ├── make_table_2d.py      #   aggregate metric/ → LaTeX / CSV tables
-│   ├── make_figs_2d.py       #   trajectory-overlay figure
-│   ├── preprocess.py         #   ETH-UCY raw-data loader
-│   ├── prediction/cv.py      #   constant-velocity pedestrian prediction
-│   ├── sims/                 #   per-controller simulation loops + helpers
-│   ├── predictions/          #   pre-computed prediction PKLs (one per dataset)
-│   ├── assets/homographies/  #   ETH-UCY scene homographies
-│   └── metric/  traj/        #   outputs (auto-created)
-│
-├── quadrotor/                # 3-D drone navigation (PyBullet)
-│   ├── runner_3d.py          #   main entry point
-│   ├── quad_env.py           #   PyBullet quadrotor environment (+ repo-root sys.path bootstrap)
-│   ├── sim_{func,cp,ecp,acp}_3d.py   #   per-controller rollout wrappers
-│   └── make_*_3d.py          #   tables / figures
-│
-├── run_3d.sh, run_3d_obs.sh, …   # 3-D sweep orchestration wrappers (call quadrotor/runner_3d.py)
-├── docs/                     # handoff notes, experiment logs, planning docs
-└── T_RO2026/  T_RO2026_v2/   # LaTeX manuscript (main.tex, figures, tables)
-```
-
-Files in `planar/` and `quadrotor/` reach the shared root modules via a small `sys.path` bootstrap at the top of each entry point — it inserts the repo root onto `sys.path` so `import utils` / `from controllers… import …` resolve no matter where the script is launched from.
-
----
-
-## Installation
-
-The pinned environment (conda env `cp`, Python 3.10) covers both the 2-D (ETH-UCY) and the 3-D (PyBullet) experiments:
+Python 3.10. The 3D environment needs `gym-pybullet-drones`, which `requirements.txt` installs from its git commit.
 
 ```bash
-conda create -n cp python=3.10
-conda activate cp
+conda create -n fcp python=3.10 -y && conda activate fcp
 pip install -r requirements.txt
+bash scripts/smoke_test.sh        # about 2 minutes: 7 controllers on one 2D scene, one 3D episode
 ```
 
-`requirements.txt` installs `gym-pybullet-drones` directly from a pinned git commit (so the install needs `git` + network for that line). Key dependencies:
+The scripts call `python`; set `PYTHON=/path/to/python` to use another interpreter. The trajectory forecasts of the 2D experiments are
+included (`planar/predictions/`, 63 MB), so no dataset has to be downloaded.
 
-| Package | Version |
-|---|---|
-| numpy | 2.2.6 |
-| scipy | 1.13.1 |
-| scikit-learn | 1.6.1 |
-| matplotlib | 3.10.8 |
-| pybullet | 3.2.5 |
-| gymnasium | 1.2.3 |
-| gym-pybullet-drones | `git@a8c238c` |
+## Reproducing the paper
 
----
-
-## 2-D pedestrian-avoidance experiments
-
-### Datasets
-
-The 2-D experiments use the ETH/UCY pedestrian datasets (`zara1`, `zara2`, `eth`, `univ`). Pre-computed constant-velocity predictions are provided in `planar/predictions/`.
-
-### Controllers
-
-| Key | Safety constraint | Online adaptation |
+| Result | Command | Output |
 |---|---|---|
-| `fcp-hard-adaptive`    | Hard filter (D̲ ≥ r_safe) | ACP update of coeff quantiles |
-| `fcp-hard-nonadaptive` | Hard filter               | Fixed offline coefficients    |
-| `fcp-soft-adaptive`    | Soft penalty in MPC cost  | ACP update of coeff quantiles |
-| `fcp-soft-nonadaptive` | Soft penalty in MPC cost  | Fixed offline coefficients    |
-| `acp-mpc`              | Scalar ACP (egocentric)   | ACP                           |
-| `ecp-mpc`              | Ellipsoidal CP            | —                             |
-| `cc`                   | None (baseline)           | —                             |
+| 2D results table, online-adaptation ablation, feasible-step table | `bash scripts/2d_main.sh` | `results/planar/tables/table_2d_{results,ablation,feasible_step}.tex` |
+| Safety-progress trade-off figure | `bash scripts/2d_tradeoff.sh` | `results/planar/tables/fig_tradeoff.pdf` |
+| 2D numbers quoted in the text: collision-free arrivals, constraint with the grid margin, time-to-goal objective, other predictors | `bash scripts/2d_extra.sh` | `results/planar/tables/summary.md`, `predictors.md` |
+| Field-coverage table (appendix), online-rules table and long-run figure, early-to-late transfer (panel (b) of the residual-field figure) | `bash scripts/2d_analysis.sh` | `results/planar/tables/table_field_coverage.tex`, `table_online_rules.tex`, `fig_online_rules_drift.pdf`, `early_late.md` |
+| 3D results table | `bash scripts/3d_main.sh` | `results/quadrotor/tables/table_3d_results.tex` |
+| Density-shift table, coverage near the robot, online slack update, 3D early-to-late stability | `bash scripts/3d_analysis.sh` | `results/quadrotor/tables/` |
+| All of the above | `bash scripts/run_all.sh` | |
 
-### Usage
+Finished runs are skipped, so every script can be interrupted and restarted. Each script in `experiments/` can also be run on its own.
+Its docstring states what it computes and what it writes.
 
-```bash
-# single experiment
-python planar/runner_2d.py --dataset zara1 --controller fcp-hard-adaptive
+| Script | What it does |
+|---|---|
+| `experiments/planar/run_fcp.py` | fits the 15 held-out envelopes and runs the four FCP-MPC variants. Options: `--budget-sweep`, `--time-cost`, `--grid-margin`, `--offline-cost` |
+| `experiments/planar/run_baselines.py` | ACP-MPC, CC-MPC, ECP-MPC. Option: `--cc-sweep` |
+| `experiments/planar/run_timing.py` | control time of the seven controllers, one process at a time |
+| `experiments/planar/make_tables.py`, `fig_tradeoff.py`, `summarize.py` | tables, figure and text numbers from the stored runs |
+| `experiments/planar/run_predictors.py` | FCP-MPC with AgentFormer and MoFlow forecasts |
+| `experiments/planar/field_coverage.py`, `online_rules.py`, `early_late.py` | open-loop analyses of the envelope |
+| `quadrotor/calib_3d.py` | offline envelopes of the 3D benchmark (calibration seeds 1000 to 1059) |
+| `experiments/quadrotor/run_table.py`, `make_table.py` | the 170 episodes of the 3D table. `--timing` measures the control times |
+| `experiments/quadrotor/density_shift.py`, `local_coverage.py`, `slack_update.py`, `early_late.py` | analyses in the 3D benchmark |
 
-# full ablation sweep (all 7 controllers × all 4 datasets)
-bash planar/run.sh
+### Settings
 
-# aggregate metric/ into LaTeX / CSV tables
-python planar/make_table_2d.py
-```
+* **2D.** Horizon 12 steps of 0.4 s, 128 x 128 grid, miscoverage level 0.1. Envelope with 2 FPCA modes and 3 GMM components per horizon
+  step, fitted for every evaluation window on the frames of the scene outside that window (`planar/calib_2d.py`). Three evaluation
+  windows per scene and 10 sampler seeds. The soft variant uses the per-step penalty weight with a violation budget of 0.707 m.
+  All settings are in `experiments/planar/common.py` and in the controller table of `planar/runner_2d.py`.
+* **3D.** Horizon 12 steps of 0.1 s, 40 x 40 x 40 grid, 5 FPCA modes and 5 GMM components, 17 evaluation seeds. All settings are in
+  `quadrotor/benchmark.py`.
+* Environment variables of the 2D FCP-MPC controller: `FCP_P_BASE` (FPCA modes, default 2), `FCP_K_MIX` (GMM components, default 3),
+  `FCP_GRID_MARGIN=1` (evaluate the constraint at the nearest grid point and add the grid resolution to the clearance. Off in the main
+  tables and reported separately in the text).
 
-Results are written to `planar/metric/<dataset>_<controller>.json` and `planar/traj/<dataset>_<controller>.npy`.
+### Reproducibility
 
----
+* All runs are seeded. On the machine used for the paper (Apple silicon, 10 cores, macOS, the package versions of `requirements.txt`)
+  the scripts reproduce the tables in `reference/` exactly, apart from control times. Other platforms can differ in the last digits of
+  the linear algebra, which can change individual closed-loop runs.
+* **Control times** depend on the machine. They are measured in separate sequential passes (`run_timing.py`, `run_table.py --timing`).
+  Run those on an otherwise idle machine.
+* **Real-time rule of the 3D benchmark.** A solve started at step k occupies ceil(mean control time of step k / 0.1 s) planning periods.
+  The rows of ECP-MPC and ACP-MPC therefore depend on the measured control times. `REFERENCE_TIMING=1 bash scripts/3d_main.sh` uses
+  the control times measured for the paper (`reference/quadrotor/timing/`) and reproduces the table of the paper.
+* The 3D episodes run one per process (`run_table.py` does this). Several episodes in one Python process share random state and give
+  different trajectories.
+* Disk: the 3D calibration caches its residual fields (about 1 GB per obstacle density) under `results/quadrotor/envelopes/`.
 
-## 3-D quadrotor experiments
+Approximate run times on the machine above, with 8 worker processes: `2d_main.sh` 15 min, `2d_tradeoff.sh` 15 min, `2d_extra.sh`
+15 min, `2d_analysis.sh` 30 min, `3d_main.sh` and `3d_analysis.sh` about one hour each.
 
-The 3-D drone-navigation experiments run in a PyBullet environment (`quadrotor/quad_env.py`). The entry point sweeps a set of methods over a range of random seeds:
+## Data
 
-```bash
-# direct: all methods over seeds 20–39 with 280 dynamic obstacles
-python quadrotor/runner_3d.py --methods nocp,cc,fcp,ecp --seed-from 20 --seed-to 39 --n-obs 280
+`planar/predictions/{scene}.pkl` holds, for every frame of a recording, the Trajectron++ forecast (12 steps), the observed history and
+the realized future of every pedestrian: `{"prediction" | "history" | "future": {frame: {agent id: (T, 2) array}}}`, in metres.
+`planar/predictions/agentformer/` and `planar/predictions/moflow/` hold the same frames and agents with the forecasts of AgentFormer and
+MoFlow. `planar/prediction/external_predictor.py` documents how forecasts of another model are brought into this format.
 
-# convenience wrappers (parse the same options, write to metric_3d/)
-bash run_3d.sh        # main 3-D sweep
-bash run_3d_obs.sh    # varying number of obstacles
-```
+## Not included
 
-Per-run metrics are written to `metric_3d/` (CSV + JSON). Aggregate them and build the paper figures with `quadrotor/make_table_3d.py` and `quadrotor/make_figs_3d.py`.
-
-> The `run_*_3d.sh` wrappers at the repo root are batch-orchestration scripts; a few contain machine-specific absolute paths (`cd /home/…/cp_scratch`) that you may need to adjust for your setup.
-
----
-
-## Method details
-
-### Offline calibration (`cp/functional_cp.py`)
-
-**Class `PCAGMMResidualCP`**
-
-1. Given a training set of residual fields $\{S_i^{(n)}\}_{n=1}^N$ for each horizon index $i$, fit a PCA basis $\phi_i$ with $p$ components (`p_base`).
-2. Project each residual onto the basis to get coefficient vectors $\xi^{(n)} \in \mathbb{R}^p$.
-3. Fit a $K$-component GMM on the training coefficients.
-4. Find the $(1-\alpha)$-quantile of $\max_k \log(\pi_k \phi_k(\xi))$ on a held-out calibration split, then derive per-component ellipsoidal radii $r_k$.
-5. The upper-quantile coefficient vector `coeff_upper` combines the GMM means and radii:
-   $\hat{\xi}_j = \max_k \left(\mu_{k,j} + r_k \sigma_{k,j}\right)$
-
-The result is a `CPStepParameters` object (one per horizon step) containing $\phi_i$, `coeff_upper`, and $\varepsilon_i$ (reconstruction slack).
-
-### Online evaluation (`controllers/func_cp_mpc.py`)
-
-**Class `CPOnlineAdapter`** — implements the ACP update rule
-
-$$\hat{\xi}_j^{(t+1)} = \hat{\xi}_j^{(t)} + \gamma \cdot \left(\mathbb{1}\!\left[\xi_j^{\text{online}} > \hat{\xi}_j^{(t)}\right] - \alpha_{\text{target}}\right)$$
-
-**Class `FunctionalCPMPC`** — Monte Carlo MPC
-
-- `adaptive=True`  → enables `CPOnlineAdapter`; `adaptive=False` → fixed offline coefficients.
-- `safety_mode="hard"` → filter candidate paths where $\underline{D}_{t+i|t}(p) < r_\text{safe}$ (with ICS relaxation for large $i$).
-- `safety_mode="soft"` → skip the hard filter; add $\sum_i w_s \cdot \max(0,\, r_\text{safe}^{(i)} - \underline{D}_{t+i|t}(p))^2$ to the MPC cost.
-
-### ICS relaxation
-
-For large prediction horizons the robot cannot be blamed for a future collision it cannot avoid. The maximum lateral evasion distance is
-
-$$\Delta(i) = \tfrac{1}{2} a_{\text{lat,max}} (i \Delta t)^2, \quad a_{\text{lat,max}} = v_{\text{max}} \omega_{\text{max}}$$
-
-and the effective safety radius used at step $i$ is $r_\text{safe}^{(i)} = \max(0,\, r_\text{safe} - \Delta(i))$.
-
-
+* The code of the hardware experiment (it depends on the robot's software stack).
+* Rendering of the 2D runs on the video frames of the recordings (each run saves a plot of its trajectories instead).
+* The illustrative figures of the paper (problem setting, pipeline overview, residual-field panels other than (b), qualitative
+  trajectories).
 
 ## License
 
-MIT
+MIT. See `LICENSE`.
