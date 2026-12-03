@@ -39,7 +39,7 @@ def compute_min_dist(paths, obs):
 class EgocentricCPMPC:
     """
     An Implementation of ECP-MPC.
-    See Shin, J., 2025. for details.
+    See the ECP-MPC paper (Shin et al., 2025) for details.
     """
 
     def __init__(

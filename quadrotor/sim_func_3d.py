@@ -171,7 +171,7 @@ def _deepcopy_obs_dict(obs: Dict) -> Dict:
 
 
 def _get_obs_positions_from_history(obs_dict) -> np.ndarray:
-    """obs['history']에서 현재(가장 최근) 장애물 위치들을 추출"""
+    """Extract the current (most recent) obstacle positions from obs['history']"""
     h_dict = obs_dict.get("history", {})
     if not h_dict:
         return np.zeros((0, 3), dtype=np.float32)

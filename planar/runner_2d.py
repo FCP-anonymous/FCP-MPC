@@ -280,11 +280,11 @@ if __name__ == "__main__":
         # exit time
         exit_time = eval_metric.get('exit_time', max_n_steps[args.dataset])
 
-        # inf / nan 방지
+        # guard against inf / nan
         if exit_time is None:
             exit_time = max_n_steps[args.dataset]
 
-        # numpy scalar / python float 모두 처리
+        # handles numpy scalars and python floats
         exit_time_f = float(exit_time)
         if not np.isfinite(exit_time_f):
             exit_time = max_n_steps[args.dataset]
@@ -335,7 +335,7 @@ if __name__ == "__main__":
     save_dir = args.out_dir or os.path.join(os.path.dirname(__file__), 'metric')
     os.makedirs(save_dir, exist_ok=True)
 
-    # Honor --out-suffix so per-seed sweeps (sweep_2d_seeds.sh, the delta_evade sweep)
+    # Honor --out-suffix so per-seed and parameter sweeps
     # don't overwrite each other. Empty suffix reproduces the original filename.
     out_name = f'{args.dataset}_{args.controller}{args.out_suffix}.json'
     with open(os.path.join(save_dir, out_name), 'w') as f:

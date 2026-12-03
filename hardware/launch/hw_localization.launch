@@ -1,0 +1,151 @@
+<launch>
+  <!-- HARDWARE localization stack for a real FCP-MPC run (Clearpath Jackal).
+       Everything the planner needs to be told "where am I" against a prebuilt
+       map, in one launch:
+
+         Ouster cloud -> 2-D LaserScan  (pointcloud_to_laserscan)
+         map_server   (the SAME yaml the planner gets as its static map)
+         amcl         (map -> odom; wheel odom fills in between corrections)
+         rviz         (optional; its "2D Pose Estimate" tool seeds AMCL)
+
+       This starts NO planner and NO Gazebo — it is the per-SESSION stack.
+       Launch it once, then run one episode per goal:
+
+         roslaunch launch/hw_localization.launch map:=$HOME/FCP-MPC/maps/map.yaml
+         # set the initial pose in RViz (or pass initial_x/y/a below), jog 1 m
+         STATIC_MAP=$HOME/FCP-MPC/maps/map.yaml \
+         CACHE=fcp/cp_cache/corridor_sim_pedonly.pkl \
+         POSE_MODE=amcl AFCP=field ./scripts/run_fcp_experiment.sh 11.354 1.483
+
+       Launched BY PATH, not by package name: the Jackal's ROS install does not
+       have this repo's `fcp_gazebo` package built, so nothing here uses
+       $(find ...) on it.
+
+       DLIO must NOT be running — it and AMCL both own map/odom tf.
+       Do not launch move_base: only the MPC may publish /cmd_vel. -->
+
+  <!-- the map AMCL matches against; pass the SAME file as the
+       planner's static map so its walls and AMCL's are byte-identical. The site map is not
+       part of this release. -->
+  <arg name="map"
+       default="$(dirname)/../maps/site.yaml"/>
+
+  <!-- ========== 2-D scan bridge (Ouster to LaserScan) ========== -->
+  <!-- set false if the robot already publishes a real 2-D laser on scan_topic -->
+  <arg name="scan_bridge" default="true"/>
+  <arg name="cloud_topic" default="/ouster/points"/>
+  <arg name="scan_topic"  default="/front/scan"/>
+  <!-- height band in base_link: walls/doorframes, not the floor. The map marks
+       cells occupied over 0.28-1.55 m above the LOCAL scanned floor, so these
+       bands overlap but are not identical; tune HERE if AMCL struggles,
+       never the map. -->
+  <arg name="min_height" default="0.1"/>
+  <arg name="max_height" default="1.0"/>
+  <arg name="range_min"  default="0.3"/>
+  <arg name="range_max"  default="20.0"/>
+
+  <!-- base_link -> os_sensor static tf, for the rare case the running URDF does
+       not carry the Ouster mount (pointcloud_to_laserscan needs it to reach
+       base_link). Values = the hardware tf chain. Leave false when the URDF provides it. -->
+  <arg name="lidar_tf"    default="false"/>
+  <arg name="lidar_frame" default="os_sensor"/>
+
+  <!-- ========== initial pose ==========
+       Either park the robot at a known map coordinate and pass it here, or leave the defaults and use RViz's
+       "2D Pose Estimate". Either way, jog the robot ~1 m and watch
+       /particlecloud collapse BEFORE starting the planner. -->
+  <arg name="initial_x" default="0.0"/>
+  <arg name="initial_y" default="0.0"/>
+  <arg name="initial_a" default="0.0"/>
+  <arg name="initial_cov_xx" default="0.25"/>
+  <arg name="initial_cov_yy" default="0.25"/>
+  <arg name="initial_cov_aa" default="0.0685"/>
+
+  <arg name="rviz" default="true"/>
+  <!-- the sim rviz config works unchanged on hardware: /map, the scan, the
+       Ouster cloud, /particlecloud, the camera image and the SetInitialPose
+       tool are all real topics here (only the /localization/pose display,
+       which is a sim-only relay, stays empty). -->
+  <arg name="rviz_config"
+       default="$(dirname)/../config/rviz/fcp.rviz"/>
+
+  <!-- ====================== nodes ====================== -->
+
+  <node if="$(arg lidar_tf)" name="base_to_lidar" pkg="tf2_ros"
+        type="static_transform_publisher"
+        args="0.155 0 0.398 0 0 0 base_link $(arg lidar_frame)"/>
+
+  <node if="$(arg scan_bridge)" name="cloud_to_scan"
+        pkg="pointcloud_to_laserscan" type="pointcloud_to_laserscan_node"
+        output="screen">
+    <remap from="cloud_in" to="$(arg cloud_topic)"/>
+    <remap from="scan"     to="$(arg scan_topic)"/>
+    <param name="target_frame"        value="base_link"/>
+    <param name="transform_tolerance" value="0.05"/>
+    <param name="min_height"          value="$(arg min_height)"/>
+    <param name="max_height"          value="$(arg max_height)"/>
+    <param name="angle_min"           value="-1.5708"/>
+    <param name="angle_max"           value="1.5708"/>
+    <param name="angle_increment"     value="0.0087266"/>  <!-- 0.5 deg, 720 bins -->
+    <param name="scan_time"           value="0.1"/>        <!-- OS1 at 10 Hz -->
+    <param name="range_min"           value="$(arg range_min)"/>
+    <param name="range_max"           value="$(arg range_max)"/>
+    <param name="use_inf"             value="true"/>
+    <param name="concurrency_level"   value="1"/>
+  </node>
+
+  <node name="map_server" pkg="map_server" type="map_server"
+        args="$(arg map)" output="screen"/>
+
+  <node name="amcl" pkg="amcl" type="amcl" output="screen">
+    <remap from="scan" to="$(arg scan_topic)"/>
+
+    <!-- frames: AMCL owns map->odom, the base driver owns odom->base_link -->
+    <param name="use_map_topic"  value="true"/>
+    <param name="global_frame_id" value="map"/>
+    <param name="odom_frame_id"   value="odom"/>
+    <param name="base_frame_id"   value="base_link"/>
+    <param name="tf_broadcast"    value="true"/>
+
+    <param name="odom_model_type" value="diff"/>
+    <param name="odom_alpha1" value="0.2"/>
+    <param name="odom_alpha2" value="0.2"/>
+    <param name="odom_alpha3" value="0.2"/>
+    <param name="odom_alpha4" value="0.2"/>
+
+    <param name="laser_model_type"          value="likelihood_field"/>
+    <param name="laser_max_beams"           value="60"/>
+    <param name="laser_max_range"           value="$(arg range_max)"/>
+    <param name="laser_z_hit"               value="0.95"/>
+    <param name="laser_z_rand"              value="0.05"/>
+    <param name="laser_sigma_hit"           value="0.2"/>
+    <param name="laser_likelihood_max_dist" value="2.0"/>
+
+    <param name="min_particles"     value="100"/>
+    <param name="max_particles"     value="2000"/>
+    <param name="kld_err"           value="0.05"/>
+    <param name="kld_z"             value="0.99"/>
+    <param name="update_min_d"      value="0.1"/>
+    <param name="update_min_a"      value="0.15"/>
+    <param name="resample_interval" value="1"/>
+    <!-- 0.3 s (sim uses 0.2): real sensor/driver latency, and the planner polls
+         map->base_link at a fixed 20 Hz — a too-tight tolerance shows up as
+         dropped pose lookups, i.e. zeroed commands. -->
+    <param name="transform_tolerance" value="0.3"/>
+    <!-- random-particle recovery off: with a seeded initial pose it only adds
+         noise. Turn on (0.001 / 0.1) if you need global re-localization. -->
+    <param name="recovery_alpha_slow" value="0.0"/>
+    <param name="recovery_alpha_fast" value="0.0"/>
+    <param name="gui_publish_rate"    value="10.0"/>
+
+    <param name="initial_pose_x" value="$(arg initial_x)"/>
+    <param name="initial_pose_y" value="$(arg initial_y)"/>
+    <param name="initial_pose_a" value="$(arg initial_a)"/>
+    <param name="initial_cov_xx" value="$(arg initial_cov_xx)"/>
+    <param name="initial_cov_yy" value="$(arg initial_cov_yy)"/>
+    <param name="initial_cov_aa" value="$(arg initial_cov_aa)"/>
+  </node>
+
+  <node if="$(arg rviz)" name="rviz" pkg="rviz" type="rviz"
+        args="-d $(arg rviz_config)"/>
+</launch>

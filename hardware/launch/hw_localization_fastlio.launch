@@ -1,0 +1,73 @@
+<launch>
+  <!-- HARDWARE 3D LOCALIZATION stack for an FCP-MPC run (Clearpath Jackal):
+       FAST-LIO2 odometry plus this repo's scan-to-map matcher, localizing in
+       the 3D map built by launch/hw_mapping_fastlio.launch.
+
+       This is the 3D replacement for launch/hw_localization.launch (map_server
+       + AMCL on a projected 2D scan), which stays in the repo as the baseline.
+       Both publish the same thing, the map to odom transform, so the planner
+       side is identical:  POSE_MODE=fastlio ./scripts/run_fcp_experiment.sh
+
+       WHAT THIS FILE STARTS
+         * FAST-LIO2 (catkin package `fast_lio`, must be built on the robot)
+         * map_server on the 2D map, for RViz and a 2D cross-check.  The
+           planner gets its static prior from the file passed to the runner,
+           not from here.
+         * RViz: its "2D Pose Estimate" tool publishes /initialpose, which the
+           matcher accepts as a re-seed at any time.
+
+       WHAT IT DOES NOT START
+         The matcher node itself: it needs the py39 conda env (Open3D, this
+         repo on PYTHONPATH), which roslaunch would not inherit.  Run it in its
+         own tmux pane:
+
+           ./scripts/run_fastlio_localization.sh ~/FCP-MPC/maps/site.pcd
+
+       tf OWNERSHIP: map to odom comes from the matcher, odom to base_link from
+       the Jackal base driver.  DLIO and AMCL each claim the same edge, so
+       never run them alongside this.  FAST-LIO2's own camera_init/body subtree
+       is disconnected from that chain and harmless.
+
+       -->
+
+  <arg name="config" default="$(dirname)/../config/fastlio/ouster_jackal.yaml"/>
+
+  <!-- the 2D map_server export of the SAME mapping run as the .pcd the matcher
+       loads (fcp/maps/<site>.yaml). -->
+  <arg name="map" default="$(dirname)/../maps/site.yaml"/>
+  <arg name="map_server" default="true"/>
+
+  <arg name="rviz" default="true"/>
+  <arg name="rviz_config"
+       default="$(dirname)/../config/rviz/fcp.rviz"/>
+
+  <arg name="lidar_tf"    default="false"/>
+  <arg name="lidar_frame" default="os_sensor"/>
+
+  <node if="$(arg lidar_tf)" name="base_to_lidar" pkg="tf2_ros"
+        type="static_transform_publisher"
+        args="0.155 0 0.398 0 0 0 base_link $(arg lidar_frame)"/>
+
+  <!-- FAST-LIO2 reads ALL its parameters through a GLOBAL NodeHandle
+       (laserMapping.cpp: `ros::NodeHandle nh; nh.param("common/lid_topic", ...)`),
+       so the yaml and the overrides must load into the GLOBAL namespace —
+       loading them inside the <node> tag puts them under /laserMapping/* where
+       the node never looks, and it silently falls back to the built-in Livox
+       topic defaults. Same layout as FAST-LIO's own launch files. -->
+  <rosparam file="$(arg config)" command="load"/>
+  <!-- never dump a PCD during a localization run -->
+  <param name="pcd_save/pcd_save_en" value="false"/>
+  <param name="filter_size_surf" value="0.5"/>
+  <param name="filter_size_map"  value="0.5"/>
+  <param name="cube_side_length" value="1000.0"/>
+  <param name="max_iteration"    value="3"/>
+  <param name="point_filter_num" value="3"/>
+
+  <node pkg="fast_lio" type="fastlio_mapping" name="laserMapping" output="screen"/>
+
+  <node if="$(arg map_server)" name="map_server" pkg="map_server"
+        type="map_server" args="$(arg map)" output="screen"/>
+
+  <node if="$(arg rviz)" name="rviz" pkg="rviz" type="rviz"
+        args="-d $(arg rviz_config)"/>
+</launch>

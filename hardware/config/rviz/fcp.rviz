@@ -1,0 +1,100 @@
+Panels:
+  - Class: rviz/Displays
+    Name: Displays
+    Tree Height: 520
+  - Class: rviz/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz/Grid
+      Enabled: true
+      Name: Grid
+      Plane Cell Count: 40
+      Cell Size: 1
+    - Class: rviz/TF
+      Enabled: false
+      Name: TF
+      Marker Scale: 0.5
+      Show Names: true
+    - Class: rviz/RobotModel
+      Enabled: true
+      Name: RobotModel
+      Robot Description: robot_description
+    - Class: rviz/Map
+      Enabled: true
+      Name: Map
+      Topic: /map
+      Color Scheme: map
+      Draw Behind: true
+    - Class: rviz/LaserScan
+      Enabled: true
+      Name: FrontScan
+      Topic: /front/scan
+      Color: 255; 60; 60
+      Color Transformer: FlatColor
+      Style: Points
+      Size (Pixels): 3
+    - Class: rviz/PointCloud2
+      Enabled: true
+      Name: OusterCloud
+      Topic: /ouster/points
+      Color Transformer: AxisColor
+      Axis: Z
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+    - Class: rviz/Odometry
+      Enabled: true
+      Name: LocalizationPose
+      Topic: /localization/pose
+      Keep: 200
+      Position Tolerance: 0.2
+      Angle Tolerance: 0.2
+      Shape:
+        Value: Arrow
+        Color: 60; 180; 255
+        Shaft Length: 0.4
+        Head Length: 0.15
+    - Class: rviz/PoseArray
+      Enabled: true
+      Name: AmclParticles
+      Topic: /particlecloud
+      Color: 0; 192; 0
+    - Class: rviz/InteractiveMarkers
+      Enabled: true
+      Name: TwistMarker
+      Update Topic: /twist_marker_server/update
+    - Class: rviz/Image
+      Enabled: true
+      Name: FrontCamera
+      Image Topic: /camera/color/image_raw
+      Transport Hint: raw
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: map
+    Frame Rate: 30
+  Tools:
+    - Class: rviz/MoveCamera
+    - Class: rviz/SetInitialPose
+      Theta std deviation: 0.2618
+      Topic: /initialpose
+      X std deviation: 0.5
+      Y std deviation: 0.5
+    - Class: rviz/SetGoal
+      Topic: /move_base_simple/goal
+    - Class: rviz/Measure
+  Views:
+    Current:
+      Class: rviz/Orbit
+      Name: Current View
+      Distance: 25
+      Pitch: 1.2
+      Yaw: 4.71
+      Focal Point:
+        X: 0
+        Y: 7.5
+        Z: 0
+Window Geometry:
+  Height: 900
+  Width: 1500

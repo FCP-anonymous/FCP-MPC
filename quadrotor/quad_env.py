@@ -26,7 +26,7 @@ import time
 # -----------------------------------------------------------------------------
 
 def build_grid_3d(xlim, ylim, zlim, nx, ny, nz):
-    """3D Grid 생성 함수 (시각화 코드에서 import하여 사용)"""
+    """Build the 3D grid (also imported by the plotting code)."""
     xs = np.linspace(xlim[0], xlim[1], nx, dtype=np.float32)
     ys = np.linspace(ylim[0], ylim[1], ny, dtype=np.float32)
     zs = np.linspace(zlim[0], zlim[1], nz, dtype=np.float32)
@@ -34,7 +34,7 @@ def build_grid_3d(xlim, ylim, zlim, nx, ny, nz):
     return xs, ys, zs, np.transpose(X, (2, 0, 1)), np.transpose(Y, (2, 0, 1)), np.transpose(Z, (2, 0, 1))
 
 def distance_field_points_3d(points_xyz, X, Y, Z):
-    """SDF 계산 함수"""
+    """Signed distance field."""
     if points_xyz.size == 0:
         return np.full_like(X, np.inf, dtype=np.float32)
     pts = points_xyz.astype(np.float32)
@@ -300,40 +300,40 @@ class QuadWorldEnv3D(BaseAviary):
 
 
     def _actionSpace(self):
-        """BaseAviary 초기화 시 호출됨: 행동 공간 정의"""
+        """Called by BaseAviary at initialization: action space."""
         return spaces.Box(low=-1, high=1, shape=(4,), dtype=np.float32)
 
     def _observationSpace(self):
-        """BaseAviary 초기화 시 호출됨: 관측 공간 정의"""
+        """Called by BaseAviary at initialization: observation space."""
         return spaces.Box(low=-np.inf, high=np.inf, shape=(20,), dtype=np.float32)
 
     def _computeObs(self):
-        """매 step마다 호출됨: 현재 드론 상태 반환"""
-        # 부모 클래스의 기본 state vector 반환 (필수 구현 요건 충족)
+        """Called every step: current drone state."""
+        # the parent class state vector (required by BaseAviary)
         return self._getDroneStateVector(0)
 
     def _preprocessAction(self, action):
-        """매 step마다 호출됨: 입력을 RPM 등으로 변환"""
-        # super().step()을 호출할 때만 사용됨.
-        # 현재 코드 구조상 직접 step을 오버라이딩해서 쓰고 계시다면 이 부분은 호출되지 않을 수 있으나, 구현은 필수입니다.
+        """Called every step: converts the input to RPMs."""
+        # Used only through super().step().
+        # step() is overridden here, so this is not called, but BaseAviary requires it.
         return action
     
     def _computeInfo(self):
-        """BaseAviary 필수 구현: 매 step/reset 마다 Info 딕셔너리 반환"""
-        # 사용자 환경에서 별도로 info를 구성하시므로, 부모 클래스 호출용으로는 빈 dict를 반환합니다.
+        """Required by BaseAviary: info dict at every step/reset."""
+        # step() builds its own info, so the parent class gets an empty dict.
         return {}
 
     def _computeReward(self):
-        """BaseAviary 필수 구현: Reward 반환"""
-        # 사용자 정의 step()을 쓰시므로, 부모 클래스 통과용 더미 값을 반환합니다.
+        """Required by BaseAviary: reward."""
+        # step() is overridden, so this returns a dummy value for the parent class.
         return -1
 
     def _computeTerminated(self):
-        """BaseAviary 필수 구현: 종료(Terminated) 여부"""
+        """Required by BaseAviary: terminated flag."""
         return False
     
     def _computeTruncated(self):
-        """BaseAviary 필수 구현: 시간 초과(Truncated) 여부"""
+        """Required by BaseAviary: truncated flag."""
         return False
 
     def _init_obstacles(self, n_obs):

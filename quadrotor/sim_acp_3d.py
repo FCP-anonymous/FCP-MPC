@@ -2,7 +2,7 @@
 
 Mirrors the closed-loop structure of ``sim_func_3d.run_one_episode_visual_3d`` so
 that timing and metrics are directly comparable, but swaps in the holonomic
-AdaptiveCPMPC3D controller. Registered in runner_3d.py as the ``acp`` method.
+AdaptiveCPMPC3D controller. Registered in benchmark.py as the ``acp`` method.
 """
 from __future__ import annotations
 

@@ -286,7 +286,7 @@ def animate_cp_comparison_multi(
     true_fields_ego: np.ndarray,
     lower_fields_ego: np.ndarray,
     box: float,
-    ego_box: float,           # (사용은 안 하지만 시그니처 유지)
+    ego_box: float,           # (unused, kept for the signature)
     safe_threshold: float,
     h: int,
     headings: np.ndarray = None,
@@ -311,7 +311,7 @@ def animate_cp_comparison_multi(
 
     fig, axs = plt.subplots(
         2, 2,
-        figsize=(9.5, 8.0),   # (가로를 좀 더 줘야 2x2가 커 보임)
+        figsize=(9.5, 8.0),   # (wider, so the 2x2 panels stay large)
         dpi=180,
         constrained_layout=True
     )
@@ -325,7 +325,7 @@ def animate_cp_comparison_multi(
     def _setup_ax(ax: plt.Axes, title: str):
         ax.set_xlim(0, box)
         ax.set_ylim(0, box)
-        ax.set_aspect("equal", adjustable="box")  # equal 유지하되 subplot 안에서 최대한 채움
+        ax.set_aspect("equal", adjustable="box")  # equal aspect, filling the subplot
         ax.set_title(title, fontsize=12, pad=4)
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():

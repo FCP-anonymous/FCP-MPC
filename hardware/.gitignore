@@ -1,0 +1,8 @@
+maps/
+logs/
+fcp/cp_cache/
+fcp/ped_scenarios/
+*.bag
+*.engine
+*.onnx
+*.pt

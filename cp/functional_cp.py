@@ -644,7 +644,7 @@ def get_envelopes_function(
 ) -> List[CPStepParameters] :
     """
     residuals_train: (N,T,H,W) or (N,T,D)
-    returns: (T,H,W) or (T,D), List[CPStepParameters]  (t_idx별 파라미터)
+    returns: (T,H,W) or (T,D), List[CPStepParameters]  (one per t_idx)
     """
     cfg = CPConfig(
         p_base=p_base,

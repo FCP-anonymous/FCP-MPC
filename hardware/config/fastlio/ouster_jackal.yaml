@@ -1,0 +1,66 @@
+# FAST-LIO2 parameters for the hardware Jackal (Ouster OS1-32 + the Ouster's
+# internal IMU).  Loaded by launch/hw_mapping_fastlio.launch (mapping) and
+# launch/hw_localization_fastlio.launch (localization) — the estimator is the
+# same in both; only what is saved differs (see pcd_save below and the
+# `pcd_save_en` arg in the launch files).
+#
+# Frames FAST-LIO2 uses: `camera_init` (its world frame = the pose at start-up)
+# and `body` (the IMU frame).  Neither is `map`: the alignment between
+# `camera_init` and the prebuilt map is what
+# fcp/localization/fastlio_localization_node.py estimates and publishes as
+# `map -> odom`.
+#
+# Provenance of the mounting numbers: the tf_static chain recorded on this
+# robot, same source as fcp/config/camera.yaml — os_sensor sits at
+# [0.155, 0.000, 0.398] in base_link with no rotation (mount is level).
+
+common:
+    lid_topic: "/ouster/points"
+    # The OS1's own IMU. Prefer it over the Jackal's /imu/data: it is rigidly
+    # tied to the lidar (small, known extrinsic) and time-stamped by the same
+    # sensor clock, which is what FAST-LIO2's de-skewing needs.
+    imu_topic: "/ouster/imu"
+    time_sync_en: false          # true only if lidar and IMU clocks are unsynced
+    time_offset_lidar_to_imu: 0.0
+
+preprocess:
+    lidar_type: 3                # 1=Livox, 2=Velodyne, 3=Ouster
+    scan_line: 32                # OS1-32
+    blind: 0.5                   # ignore returns closer than this (robot body)
+    timestamp_unit: 3            # ouster_ros per-point 't': 0=s 1=ms 2=us 3=ns
+
+mapping:
+    acc_cov: 0.1
+    gyr_cov: 0.1
+    b_acc_cov: 0.0001
+    b_gyr_cov: 0.0001
+    fov_degree: 180.0
+    det_range: 100.0             # OS1-32 usable range indoors and out
+    extrinsic_est_en: false      # online extrinsic estimation off: the mount is
+                                 # rigid and measured, and estimating it in a
+                                 # corridor (weak excitation) only adds drift.
+    # Lidar frame expressed in the IMU frame.  For the OS1 the internal IMU sits
+    # a couple of centimetres from the lidar origin; these are the datasheet
+    # offsets for the OS1 (os_imu -> os_lidar).  Re-measure with
+    #   rosrun tf tf_echo os_imu os_lidar
+    # on the robot and paste the result here if your revision differs.
+    extrinsic_T: [0.006253, -0.011775, 0.007645]
+    extrinsic_R: [1.0, 0.0, 0.0,
+                  0.0, 1.0, 0.0,
+                  0.0, 0.0, 1.0]
+
+publish:
+    # /cloud_registered is what both the map accumulator (mapping) and the
+    # scan-to-map matcher (localization) subscribe to — keep it on.
+    scan_publish_en: true
+    dense_publish_en: false      # downsampled cloud: lighter and enough for both
+    scan_bodyframe_pub_en: false
+    path_en: false
+
+pcd_save:
+    # OFF by default: this repo builds the 3D map by accumulating
+    # /cloud_registered in the mapping run (fcp/mapping/cloud_accumulator.py),
+    # which saves incrementally and survives a killed process.  FAST-LIO2's own
+    # dump only lands at clean shutdown, into <fast_lio>/PCD/scans.pcd.
+    pcd_save_en: false
+    interval: -1                 # -1 = one file for the whole session

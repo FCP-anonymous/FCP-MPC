@@ -1,10 +1,12 @@
 # From Prediction Uncertainty to Conformalized Distance Fields for Safe Motion Planning
 
-Code for the simulation experiments of the paper: FCP-MPC (functional conformal prediction over the predicted distance field, hard and
+Code for the experiments of the paper: FCP-MPC (functional conformal prediction over the predicted distance field, hard and
 soft variants, with and without online adaptation) and the three baselines (ACP-MPC, CC-MPC, ECP-MPC), on
 
 * **2D pedestrian navigation** with ETH-UCY recordings (`eth`, `hotel`, `univ`, `zara1`, `zara2`), and
-* a **3D quadrotor benchmark** in PyBullet with 50 and 280 moving obstacles.
+* a **3D quadrotor benchmark** in PyBullet with 50 and 280 moving obstacles,
+
+and the robot code of the **hardware experiment** on a Clearpath Jackal (`hardware/`, see `hardware/README.md`).
 
 Each table and each quoted number of the simulation experiments is produced by a script in `experiments/`, and `scripts/*.sh` run them
 in order.
@@ -18,6 +20,8 @@ planar/          2D simulators (sims/), entry point runner_2d.py, held-out calib
 quadrotor/       3D environment quad_env.py, simulators sim_*_3d.py, offline calibration calib_3d.py, benchmark settings benchmark.py
 experiments/     one script per result of the paper (planar/, quadrotor/); common.py holds the shared settings
 scripts/         shell entry points
+utils.py         grid and distance-field helpers; viz_traj.py saves a plot of each run's trajectories
+hardware/        robot code and analysis of the hardware experiment (ROS1; own README)
 reference/       the tables of the paper as produced by this code, and the control times measured for the 3D real-time runs
 results/         created by the scripts (not tracked)
 ```
@@ -29,7 +33,7 @@ Python 3.10. The 3D environment needs `gym-pybullet-drones`, which `requirements
 ```bash
 conda create -n fcp python=3.10 -y && conda activate fcp
 pip install -r requirements.txt
-bash scripts/smoke_test.sh        # about 2 minutes: 7 controllers on one 2D scene, one 3D episode
+bash scripts/smoke_test.sh        # about 6 minutes on a fresh checkout: 7 controllers on one 2D scene, one 3D episode
 ```
 
 The scripts call `python`; set `PYTHON=/path/to/python` to use another interpreter. The trajectory forecasts of the 2D experiments are
@@ -100,7 +104,7 @@ MoFlow. `planar/prediction/external_predictor.py` documents how forecasts of ano
 
 ## Not included
 
-* The code of the hardware experiment (it depends on the robot's software stack).
+* The logs, maps and calibration caches of the hardware experiment (see `hardware/README.md`).
 * Rendering of the 2D runs on the video frames of the recordings (each run saves a plot of its trajectories instead).
 * The illustrative figures of the paper (problem setting, pipeline overview, residual-field panels other than (b), qualitative
   trajectories).

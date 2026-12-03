@@ -1,0 +1,74 @@
+<launch>
+  <!-- HARDWARE 3D MAPPING run (Clearpath Jackal): FAST-LIO2 lidar-inertial
+       odometry, which the repo's mapping node then uses to build the site's
+       three maps in one drive.
+
+       Why FAST-LIO2 instead of gmapping/DLIO for this site: the corridor is
+       long and geometrically repetitive.  A 2D scan matcher fed a horizontal
+       slice of it sees two parallel lines, so the along-corridor direction is
+       unobservable and the map shears as the drive goes on.  FAST-LIO2 is
+       lidar-INERTIAL and keeps the full 3D structure, so the IMU carries the
+       weakly-observed direction and the map stays metric.
+
+       Sequence:
+
+         1. roslaunch launch/hw_mapping_fastlio.launch      (this file)
+         2. fcp.run_joystick_mapping in the "fastlio-slam" pose preset;
+            drive the site, button 2 saves, autosave every 30 s
+         3. fcp.tools.pcd_to_map on the saved .pcd (optional: re-derives a
+            cleaner 2D map from the 3D one)
+
+       Step 2 writes three maps from the one drive: the 2D planner prior
+       (.pkl), its map_server export (.pgm + .yaml) and the 3D point cloud
+       (.pcd) the localizer matches against.
+
+       Launched BY PATH, not by package name: the Jackal's ROS install does not
+       have this repo built as a catkin package.  FAST-LIO2 itself DOES have to
+       be built there (catkin package `fast_lio`).
+
+       Only ONE node may own map/odom tf: do not run DLIO, AMCL or the 3D
+       localization node during a mapping run. -->
+
+  <arg name="config" default="$(dirname)/../config/fastlio/ouster_jackal.yaml"/>
+  <arg name="rviz"   default="true"/>
+  <arg name="rviz_config"
+       default="$(dirname)/../config/rviz/fcp.rviz"/>
+
+  <!-- base_link to os_sensor static tf, for the rare case the running URDF
+       does not carry the Ouster mount.  Values = this robot's measured mount
+       (provenance: fcp/config/camera.yaml).  Leave false when the URDF
+       provides it. -->
+  <arg name="lidar_tf"    default="false"/>
+  <arg name="lidar_frame" default="os_sensor"/>
+
+  <!-- Let FAST-LIO2 also write its own PCD/scans.pcd at clean shutdown.  The
+       mapping node's incremental .pcd is the one the pipeline uses; this is
+       only a belt-and-braces copy for a session you cannot repeat. -->
+  <arg name="pcd_save_en" default="false"/>
+
+  <node if="$(arg lidar_tf)" name="base_to_lidar" pkg="tf2_ros"
+        type="static_transform_publisher"
+        args="0.155 0 0.398 0 0 0 base_link $(arg lidar_frame)"/>
+
+  <!-- FAST-LIO2 reads ALL its parameters through a GLOBAL NodeHandle
+       (laserMapping.cpp: `ros::NodeHandle nh; nh.param("common/lid_topic", ...)`),
+       so the yaml and the overrides must load into the GLOBAL namespace —
+       loading them inside the <node> tag puts them under /laserMapping/* where
+       the node never looks, and it silently falls back to the built-in Livox
+       topic defaults. Same layout as FAST-LIO's own launch files. -->
+  <rosparam file="$(arg config)" command="load"/>
+  <param name="pcd_save/pcd_save_en" value="$(arg pcd_save_en)"/>
+  <!-- Map resolution knobs are FAST-LIO2 defaults tuned for indoor work:
+       0.5 m ikd-tree voxels with a 0.5 m scan filter keep CPU low on the
+       Jackal's onboard machine while resolving a 2 m wide corridor. -->
+  <param name="filter_size_surf" value="0.5"/>
+  <param name="filter_size_map"  value="0.5"/>
+  <param name="cube_side_length" value="1000.0"/>
+  <param name="max_iteration"    value="3"/>
+  <param name="point_filter_num" value="3"/>
+
+  <node pkg="fast_lio" type="fastlio_mapping" name="laserMapping" output="screen"/>
+
+  <node if="$(arg rviz)" name="rviz" pkg="rviz" type="rviz"
+        args="-d $(arg rviz_config)"/>
+</launch>
